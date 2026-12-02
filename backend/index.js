@@ -500,6 +500,56 @@ app.get('/api/relay/devices', verifyApiKey, async (req, res) => {
     } catch (error) { res.status(500).json({ error: error.message }); }
 });
 
+app.get('/api/relay/computers', verifyApiKey, async (req, res) => {
+    if (!db) return res.status(500).json({ message: "Database not connected" });
+    try {
+        const skipCollections = new Set([
+            'admins', 'CustomMenus', 'Staff', 'TransactionHistory', 'LoanHistory',
+            'Maintenance Log', 'Maintenance', 'DeviceHistory', 'Monitors',
+            'Keyboards', 'Mice', 'Software', 'Accessory', 'Network', 'Printers'
+        ]);
+        const collections = await db.listCollections().toArray();
+        const results = [];
+
+        for (const col of collections) {
+            if (skipCollections.has(col.name)) continue;
+            const docs = await db.collection(col.name).find(
+                {},
+                { projection: { DisposalEvidence: 0, Image: 0, Photo: 0 } }
+            ).toArray();
+
+            for (const d of docs) {
+                const computerName = (d.ComputerName || d.DeviceName || d.Name || d.ItemName || '').toString().trim();
+                const ipAddress = (d.IPAddress || '').toString().trim();
+                if (!computerName && !ipAddress) continue;
+
+                results.push({
+                    _id: d._id,
+                    collection: col.name,
+                    ComputerName: computerName,
+                    IPAddress: ipAddress === 'N/A' ? '' : ipAddress,
+                    SerialNumber: (d.SerialNumber || '').toString().trim(),
+                    Location: (d.Location || '').toString().trim(),
+                    UserName: (d.UserName || '').toString().trim(),
+                    Status: (d.Status || '').toString().trim(),
+                    Model: (d.Model || '').toString().trim(),
+                    Type: (d.Type || col.name).toString().trim()
+                });
+            }
+        }
+
+        results.sort((a, b) => {
+            if (a.collection === 'POS' && b.collection !== 'POS') return -1;
+            if (b.collection === 'POS' && a.collection !== 'POS') return 1;
+            const colCmp = a.collection.localeCompare(b.collection);
+            if (colCmp !== 0) return colCmp;
+            return a.ComputerName.localeCompare(b.ComputerName);
+        });
+
+        res.status(200).json(results);
+    } catch (error) { res.status(500).json({ error: error.message }); }
+});
+
 app.post('/api/relay/heartbeat', verifyApiKey, async (req, res) => {
     if (!db) return res.status(500).json({ message: "Database not connected" });
     try {
