@@ -530,16 +530,67 @@ function Export-ItemsToXlsx {
                 <Grid Margin="0,0,0,9">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="140"/>
+                        <ColumnDefinition Width="220"/>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="140"/>
+                        <ColumnDefinition Width="135"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
                     <TextBlock Grid.Column="0" Text="หมวดหมู่:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,6,0"/>
-                    <ComboBox Grid.Column="1" x:Name="CmbCategory" Height="30" VerticalContentAlignment="Center" Margin="0,0,12,0"/>
+                    <Grid Grid.Column="1" Margin="0,0,12,0">
+                        <Button x:Name="BtnCategoryPicker" Height="30" Padding="8,0"
+                                Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1"
+                                HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" Cursor="Hand"
+                                ToolTip="คลิกเพื่อเลือกได้หลายหมวดพร้อมกัน">
+                            <Button.Template>
+                                <ControlTemplate TargetType="Button">
+                                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                                    </Border>
+                                </ControlTemplate>
+                            </Button.Template>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="TxtCategorySummary" Grid.Column="0" Text="กำลังโหลดหมวด..."
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#0F172A" FontSize="12" FontWeight="SemiBold"/>
+                                <TextBlock Grid.Column="1" Text="▾" VerticalAlignment="Center" Foreground="#64748B" Margin="6,0,0,0"/>
+                            </Grid>
+                        </Button>
+                        <Popup x:Name="PopupCategories"
+                               PlacementTarget="{Binding ElementName=BtnCategoryPicker}"
+                               Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                            <Border Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8"
+                                    Padding="10" MinWidth="245" MaxHeight="340" Margin="0,3,0,0">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.18" Color="#0F172A"/>
+                                </Border.Effect>
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8">
+                                        <Button x:Name="BtnCatSelectAll" Content="☑ เลือกทุกหมวด" Style="{StaticResource OutlineButton}" Padding="8,4" FontSize="11.5" Margin="0,0,6,0"/>
+                                        <Button x:Name="BtnCatClearAll" Content="☐ ล้างทั้งหมด" Style="{StaticResource OutlineButton}" Padding="8,4" FontSize="11.5"/>
+                                    </StackPanel>
+                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="PanelCategoryList"/>
+                                    </ScrollViewer>
+                                    <Border Grid.Row="2" BorderBrush="#E2E8F0" BorderThickness="0,1,0,0" Margin="0,8,0,0" Padding="0,8,0,0">
+                                        <Button x:Name="BtnCatClose" Content="ตกลง" Style="{StaticResource ModernButton}"
+                                                Background="#2563EB" Foreground="White" Padding="10,4" FontSize="11.5"/>
+                                    </Border>
+                                </Grid>
+                            </Border>
+                        </Popup>
+                    </Grid>
 
                     <TextBlock Grid.Column="2" Text="สถานะเช็ก:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,6,0"/>
                     <ComboBox Grid.Column="3" x:Name="CmbCheckStatus" Height="30" VerticalContentAlignment="Center" Margin="0,0,12,0"/>
@@ -783,10 +834,16 @@ function Export-ItemsToXlsx {
 $reader = New-Object System.Xml.XmlNodeReader $xaml
 $window = [Windows.Markup.XamlReader]::Load($reader)
 
-$btnRefreshCloud = $window.FindName("BtnRefreshCloud")
-$btnAddManual    = $window.FindName("BtnAddManual")
-$cmbCategory     = $window.FindName("CmbCategory")
-$cmbCheckStatus  = $window.FindName("CmbCheckStatus")
+$btnRefreshCloud    = $window.FindName("BtnRefreshCloud")
+$btnAddManual       = $window.FindName("BtnAddManual")
+$btnCategoryPicker  = $window.FindName("BtnCategoryPicker")
+$txtCategorySummary = $window.FindName("TxtCategorySummary")
+$popupCategories    = $window.FindName("PopupCategories")
+$panelCategoryList  = $window.FindName("PanelCategoryList")
+$btnCatSelectAll    = $window.FindName("BtnCatSelectAll")
+$btnCatClearAll     = $window.FindName("BtnCatClearAll")
+$btnCatClose        = $window.FindName("BtnCatClose")
+$cmbCheckStatus     = $window.FindName("CmbCheckStatus")
 $txtSearch       = $window.FindName("TxtSearch")
 $btnSelectAll    = $window.FindName("BtnSelectAll")
 $btnDeselectAll  = $window.FindName("BtnDeselectAll")
@@ -832,11 +889,13 @@ $script:AllItems = New-Object 'System.Collections.ObjectModel.ObservableCollecti
 $gridDevices.ItemsSource = $script:AllItems
 $script:CollectionView = [System.Windows.Data.CollectionViewSource]::GetDefaultView($script:AllItems)
 
-# Initialize dropdowns
+# Initialize dropdowns & multi-category state
 @("ทั้งหมด", "พบครบ", "พบบางส่วน", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "รอตรวจสอบ") | ForEach-Object { [void]$cmbCheckStatus.Items.Add($_) }
 $cmbCheckStatus.SelectedIndex = 0
-[void]$cmbCategory.Items.Add("ทั้งหมด")
-$cmbCategory.SelectedIndex = 0
+$script:SelectedCategories  = New-Object 'System.Collections.Generic.HashSet[string]'
+$script:CategoryCheckboxes  = [ordered]@{}
+$script:CategoryInitialized = $false
+$script:SuppressCatEvent    = $false
 
 # Scanning state
 $script:IsScanning = $false
@@ -871,7 +930,9 @@ function Update-ColumnVisibility {
 }
 
 function Update-Stats {
-    $total = $script:AllItems.Count
+    $allTotal = $script:AllItems.Count
+    $visibleItems = @($script:CollectionView)
+    $visCount = $visibleItems.Count
     $selected = 0
     $foundAll = 0
     $partial = 0
@@ -879,7 +940,7 @@ function Update-Stats {
     $offline = 0
     $posVerMap = @{}
 
-    foreach ($it in $script:AllItems) {
+    foreach ($it in $visibleItems) {
         if ($it.IsSelected) { $selected++ }
         switch ($it.CheckStatus) {
             "พบครบ"      { $foundAll++ }
@@ -894,7 +955,7 @@ function Update-Stats {
         }
     }
 
-    $lblStatTotal.Text    = "ทั้งหมด: $total"
+    $lblStatTotal.Text    = "แสดง: $visCount / $allTotal"
     $lblStatSelected.Text = "ที่เลือก: $selected"
     $lblStatFoundAll.Text = "พบครบ: $foundAll"
     $lblStatPartial.Text  = "พบบางส่วน: $partial"
@@ -912,8 +973,9 @@ function Update-Stats {
 $script:CollectionView.Filter = [Predicate[object]]{
     param($obj)
     $item = [DeviceCheckItemV2]$obj
-    $cat = [string]$cmbCategory.SelectedItem
-    if ($cat -and $cat -ne "ทั้งหมด" -and $item.Category -ne $cat) { return $false }
+    if ($script:CategoryCheckboxes.Count -gt 0) {
+        if (-not $script:SelectedCategories.Contains($item.Category)) { return $false }
+    }
 
     $stFilter = [string]$cmbCheckStatus.SelectedItem
     if ($stFilter -and $stFilter -ne "ทั้งหมด" -and $item.CheckStatus -ne $stFilter) { return $false }
@@ -941,25 +1003,106 @@ function Apply-Filter {
     Update-Stats
 }
 
-function Refresh-CategoryDropdown {
-    $prev = [string]$cmbCategory.SelectedItem
-    $cats = @("ทั้งหมด")
-    $unique = $script:AllItems | Select-Object -ExpandProperty Category -Unique | Sort-Object
-    if ($unique -contains "POS") { $cats += "POS" }
-    foreach ($u in $unique) {
-        if ($u -and $u -ne "POS") { $cats += $u }
+function Update-CategorySummaryText {
+    $totalCats = $script:CategoryCheckboxes.Count
+    $orderedSelected = @()
+    foreach ($k in $script:CategoryCheckboxes.Keys) {
+        if ($script:SelectedCategories.Contains($k)) { $orderedSelected += $k }
     }
+    $selCount = $orderedSelected.Count
 
-    $cmbCategory.Items.Clear()
-    foreach ($c in $cats) { [void]$cmbCategory.Items.Add($c) }
-
-    if ($prev -and $cats -contains $prev) {
-        $cmbCategory.SelectedItem = $prev
-    } elseif ($cats -contains "POS") {
-        $cmbCategory.SelectedItem = "POS"
+    if ($totalCats -eq 0) {
+        $txtCategorySummary.Text = "ไม่มีหมวดหมู่"
+        $btnCategoryPicker.ToolTip = "ยังไม่มีข้อมูลหมวดหมู่"
+    } elseif ($selCount -eq 0) {
+        $txtCategorySummary.Text = "ไม่ได้เลือกหมวด (0/$totalCats)"
+        $btnCategoryPicker.ToolTip = "คลิกเพื่อเลือกหมวดหมู่ที่ต้องการแสดง"
+    } elseif ($selCount -eq $totalCats) {
+        $txtCategorySummary.Text = "ทุกหมวด ($totalCats หมวด)"
+        $btnCategoryPicker.ToolTip = "เลือกทั้งหมด: " + ($orderedSelected -join ", ")
+    } elseif ($selCount -le 2) {
+        $txtCategorySummary.Text = ($orderedSelected -join ", ")
+        $btnCategoryPicker.ToolTip = "เลือกอยู่ ($selCount/$totalCats): " + ($orderedSelected -join ", ")
     } else {
-        $cmbCategory.SelectedIndex = 0
+        $txtCategorySummary.Text = "$($orderedSelected[0]), $($orderedSelected[1]) +$($selCount - 2) หมวด"
+        $btnCategoryPicker.ToolTip = "เลือกอยู่ ($selCount/$totalCats): " + ($orderedSelected -join ", ")
     }
+}
+
+function Refresh-CategoryDropdown {
+    param([string]$EnsureSelected = "")
+
+    $catCounts = @{}
+    foreach ($it in $script:AllItems) {
+        $c = if ($it.Category) { $it.Category } else { "Unknown" }
+        if ($catCounts.ContainsKey($c)) { $catCounts[$c]++ } else { $catCounts[$c] = 1 }
+    }
+
+    $orderedCats = @()
+    if ($catCounts.ContainsKey("POS")) { $orderedCats += "POS" }
+    foreach ($u in ($catCounts.Keys | Sort-Object)) {
+        if ($u -ne "POS") { $orderedCats += $u }
+    }
+
+    if (-not $script:CategoryInitialized) {
+        $script:SelectedCategories.Clear()
+        if ($orderedCats -contains "POS") {
+            [void]$script:SelectedCategories.Add("POS")
+        } else {
+            foreach ($c in $orderedCats) { [void]$script:SelectedCategories.Add($c) }
+        }
+        if ($orderedCats.Count -gt 0) { $script:CategoryInitialized = $true }
+    } else {
+        # ลบหมวดที่ไม่มีอยู่ในข้อมูลแล้ว
+        $toRemove = @()
+        foreach ($sc in $script:SelectedCategories) {
+            if ($orderedCats -notcontains $sc) { $toRemove += $sc }
+        }
+        foreach ($r in $toRemove) { [void]$script:SelectedCategories.Remove($r) }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($EnsureSelected) -and ($orderedCats -contains $EnsureSelected)) {
+        [void]$script:SelectedCategories.Add($EnsureSelected)
+    }
+
+    $script:SuppressCatEvent = $true
+    try {
+        $panelCategoryList.Children.Clear()
+        $script:CategoryCheckboxes.Clear()
+
+        foreach ($c in $orderedCats) {
+            $cb = New-Object System.Windows.Controls.CheckBox
+            $cb.Content = "$c ($($catCounts[$c]) เครื่อง)"
+            $cb.Tag = $c
+            $cb.IsChecked = $script:SelectedCategories.Contains($c)
+            $cb.Margin = New-Object System.Windows.Thickness(2, 4, 2, 4)
+            $cb.FontSize = 12.5
+            $cb.Foreground = [System.Windows.Media.BrushConverter]::new().ConvertFromString("#1E293B")
+            $cb.Cursor = [System.Windows.Input.Cursors]::Hand
+
+            $cb.Add_Checked({
+                param($sender, $e)
+                if ($script:SuppressCatEvent) { return }
+                [void]$script:SelectedCategories.Add([string]$sender.Tag)
+                Update-CategorySummaryText
+                Apply-Filter
+            })
+            $cb.Add_Unchecked({
+                param($sender, $e)
+                if ($script:SuppressCatEvent) { return }
+                [void]$script:SelectedCategories.Remove([string]$sender.Tag)
+                Update-CategorySummaryText
+                Apply-Filter
+            })
+
+            [void]$panelCategoryList.Children.Add($cb)
+            $script:CategoryCheckboxes[$c] = $cb
+        }
+    } finally {
+        $script:SuppressCatEvent = $false
+    }
+
+    Update-CategorySummaryText
 }
 
 # =====================================================================
@@ -1429,8 +1572,7 @@ function Show-AddManualDialog {
             $added++
         }
         if ($added -gt 0) {
-            Refresh-CategoryDropdown
-            $cmbCategory.SelectedItem = "ทั้งหมด"
+            Refresh-CategoryDropdown -EnsureSelected "Manual"
             Apply-Filter
             $lblStatus.Text = "เพิ่มเครื่องเองจำนวน $added เครื่องเรียบร้อยแล้ว"
         }
@@ -1463,7 +1605,39 @@ function Get-ItemsForExport {
 $btnRefreshCloud.Add_Click({ Start-LoadFromCloud })
 $btnAddManual.Add_Click({ Show-AddManualDialog })
 
-$cmbCategory.Add_SelectionChanged({ Apply-Filter })
+$btnCategoryPicker.Add_Click({
+    $popupCategories.IsOpen = -not $popupCategories.IsOpen
+})
+$btnCatClose.Add_Click({
+    $popupCategories.IsOpen = $false
+})
+$btnCatSelectAll.Add_Click({
+    $script:SuppressCatEvent = $true
+    try {
+        foreach ($k in $script:CategoryCheckboxes.Keys) {
+            [void]$script:SelectedCategories.Add($k)
+            $script:CategoryCheckboxes[$k].IsChecked = $true
+        }
+    } finally {
+        $script:SuppressCatEvent = $false
+    }
+    Update-CategorySummaryText
+    Apply-Filter
+})
+$btnCatClearAll.Add_Click({
+    $script:SuppressCatEvent = $true
+    try {
+        $script:SelectedCategories.Clear()
+        foreach ($k in $script:CategoryCheckboxes.Keys) {
+            $script:CategoryCheckboxes[$k].IsChecked = $false
+        }
+    } finally {
+        $script:SuppressCatEvent = $false
+    }
+    Update-CategorySummaryText
+    Apply-Filter
+})
+
 $cmbCheckStatus.Add_SelectionChanged({ Apply-Filter })
 $txtSearch.Add_TextChanged({ Apply-Filter })
 
