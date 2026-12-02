@@ -1,10 +1,15 @@
 ﻿<#
 .SYNOPSIS
-    CE_Pos Version Checker - Standalone LAN Version Scanner & Excel Exporter
+    CENTAMAN Version Checker - Standalone LAN Version Scanner & Excel Exporter
 .DESCRIPTION
     ดึงรายชื่อเครื่องจากระบบ IT Inventory (Cloud) ให้เลือกเครื่องที่ต้องการ
-    สแกนเวอร์ชันไฟล์ D$\CENTAMAN\CE_Pos.exe (FileVersion 4 หลัก) ผ่านวง LAN แบบ Multi-Thread
-    และ Export ผลลัพธ์เป็นไฟล์ Excel (.xlsx) แท้ พร้อมหน้าสรุปเวอร์ชัน
+    สแกนเวอร์ชันไฟล์โปรแกรม CENTAMAN ทั้ง 5 ตัวใน D$\CENTAMAN\ (FileVersion 4 หลัก):
+      - CE_Pos.exe
+      - CE_Dms.exe
+      - CE_Book.exe
+      - CE_Reptr.exe
+      - CE_Lnch.exe
+    ผ่านวง LAN แบบ Multi-Thread และ Export ผลลัพธ์เป็นไฟล์ Excel (.xlsx) แท้ พร้อมหน้าสรุปแยกตามโปรแกรม
 #>
 
 [CmdletBinding()]
@@ -23,10 +28,11 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 # =====================================================================
 # CONFIGURATION
 # =====================================================================
-$script:ServerUrl   = "https://it-inventory-system-ncd9.onrender.com"
-$script:ApiKey      = "KAAOM321A"
-$script:DefaultPath = "D$\CENTAMAN\CE_Pos.exe"
-$script:MaxThreads  = 12
+$script:ServerUrl     = "https://it-inventory-system-ncd9.onrender.com"
+$script:ApiKey        = "KAAOM321A"
+$script:DefaultFolder = 'D$\CENTAMAN'
+$script:TargetFiles   = @("CE_Pos.exe", "CE_Dms.exe", "CE_Book.exe", "CE_Reptr.exe", "CE_Lnch.exe")
+$script:MaxThreads    = 12
 
 # =====================================================================
 # C# MODEL CLASS (INotifyPropertyChanged สำหรับ WPF DataGrid)
@@ -35,7 +41,7 @@ $csharpModel = @"
 using System;
 using System.ComponentModel;
 
-public class DeviceCheckItem : INotifyPropertyChanged
+public class DeviceCheckItemV2 : INotifyPropertyChanged
 {
     private bool _isSelected = true;
     private string _category = "";
@@ -46,9 +52,11 @@ public class DeviceCheckItem : INotifyPropertyChanged
     private string _userName = "";
     private string _deviceStatus = "";
     private string _checkStatus = "รอตรวจสอบ";
-    private string _fileVersion = "";
-    private string _productVersion = "";
-    private string _fileModified = "";
+    private string _verCePos = "";
+    private string _verCeDms = "";
+    private string _verCeBook = "";
+    private string _verCeReptr = "";
+    private string _verCeLnch = "";
     private string _checkedAt = "";
     private string _targetUsed = "";
     private string _note = "";
@@ -69,16 +77,18 @@ public class DeviceCheckItem : INotifyPropertyChanged
     public string UserName { get { return _userName; } set { _userName = value ?? ""; OnPropertyChanged("UserName"); } }
     public string DeviceStatus { get { return _deviceStatus; } set { _deviceStatus = value ?? ""; OnPropertyChanged("DeviceStatus"); } }
     public string CheckStatus { get { return _checkStatus; } set { _checkStatus = value ?? ""; OnPropertyChanged("CheckStatus"); } }
-    public string FileVersion { get { return _fileVersion; } set { _fileVersion = value ?? ""; OnPropertyChanged("FileVersion"); } }
-    public string ProductVersion { get { return _productVersion; } set { _productVersion = value ?? ""; OnPropertyChanged("ProductVersion"); } }
-    public string FileModified { get { return _fileModified; } set { _fileModified = value ?? ""; OnPropertyChanged("FileModified"); } }
+    public string VerCePos { get { return _verCePos; } set { _verCePos = value ?? ""; OnPropertyChanged("VerCePos"); } }
+    public string VerCeDms { get { return _verCeDms; } set { _verCeDms = value ?? ""; OnPropertyChanged("VerCeDms"); } }
+    public string VerCeBook { get { return _verCeBook; } set { _verCeBook = value ?? ""; OnPropertyChanged("VerCeBook"); } }
+    public string VerCeReptr { get { return _verCeReptr; } set { _verCeReptr = value ?? ""; OnPropertyChanged("VerCeReptr"); } }
+    public string VerCeLnch { get { return _verCeLnch; } set { _verCeLnch = value ?? ""; OnPropertyChanged("VerCeLnch"); } }
     public string CheckedAt { get { return _checkedAt; } set { _checkedAt = value ?? ""; OnPropertyChanged("CheckedAt"); } }
     public string TargetUsed { get { return _targetUsed; } set { _targetUsed = value ?? ""; OnPropertyChanged("TargetUsed"); } }
     public string Note { get { return _note; } set { _note = value ?? ""; OnPropertyChanged("Note"); } }
 }
 "@
 
-if (-not ([System.Management.Automation.PSTypeName]'DeviceCheckItem').Type) {
+if (-not ([System.Management.Automation.PSTypeName]'DeviceCheckItemV2').Type) {
     Add-Type -TypeDefinition $csharpModel -Language CSharp
 }
 
@@ -99,7 +109,6 @@ function Convert-ColIndexToLetter {
 function Escape-XmlText {
     param([string]$Text)
     if ($null -eq $Text) { return "" }
-    # ลบ control characters ที่ไม่รองรับใน XML
     $clean = [regex]::Replace($Text, '[\x00-\x08\x0B\x0C\x0E-\x1F]', '')
     return [System.Security.SecurityElement]::Escape($clean)
 }
@@ -122,14 +131,14 @@ function Export-ItemsToXlsx {
     param(
         [Parameter(Mandatory=$true)][array]$Items,
         [Parameter(Mandatory=$true)][string]$FilePath,
-        [string]$TargetRelativePath = "D$\CENTAMAN\CE_Pos.exe"
+        [string]$TargetFolder = 'D$\CENTAMAN'
     )
 
     if (Test-Path -LiteralPath $FilePath) {
         Remove-Item -LiteralPath $FilePath -Force
     }
 
-    # เตรียมข้อมูล Sheet 1: รายละเอียดเครื่อง
+    # Sheet 1: รายละเอียดทุกเครื่อง พร้อมคอลัมน์เวอร์ชันทั้ง 5 โปรแกรม
     $headers = @(
         "ลำดับ",
         "หมวดหมู่",
@@ -138,13 +147,15 @@ function Export-ItemsToXlsx {
         "Serial Number",
         "Location",
         "สถานะการตรวจสอบ",
-        "File Version (CE_Pos)",
-        "Product Version",
-        "วันที่แก้ไขไฟล์",
+        "CE_Pos.exe",
+        "CE_Dms.exe",
+        "CE_Book.exe",
+        "CE_Reptr.exe",
+        "CE_Lnch.exe",
         "เวลาที่ตรวจสอบ",
-        "หมายเหตุ / พาธไฟล์"
+        "หมายเหตุ"
     )
-    $colWidths = @(8, 14, 22, 16, 18, 24, 18, 20, 15, 18, 20, 40)
+    $colWidths = @(8, 13, 21, 16, 17, 22, 16, 17, 17, 17, 17, 17, 20, 34)
 
     $sbSheet1 = New-Object System.Text.StringBuilder
     [void]$sbSheet1.Append('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
@@ -152,7 +163,6 @@ function Export-ItemsToXlsx {
     [void]$sbSheet1.Append('<sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>')
     [void]$sbSheet1.Append('<sheetFormatPr defaultRowHeight="20"/>')
 
-    # Column widths
     [void]$sbSheet1.Append('<cols>')
     for ($c = 0; $c -lt $colWidths.Count; $c++) {
         $ci = $c + 1
@@ -170,16 +180,23 @@ function Export-ItemsToXlsx {
     }
     [void]$sbSheet1.Append('</row>')
 
-    # Data Rows
+    # Counters สำหรับ Sheet 2 Summary
     $rowNum = 1
-    $versionCounts = @{}
     $statusCounts = @{
-        "พบไฟล์" = 0
+        "พบครบ" = 0
+        "พบบางส่วน" = 0
         "ไม่พบไฟล์" = 0
         "ออฟไลน์" = 0
         "Access Denied" = 0
         "ผิดพลาด" = 0
         "รอตรวจสอบ" = 0
+    }
+    $exeVersionMaps = [ordered]@{
+        "CE_Pos.exe"   = @{}
+        "CE_Dms.exe"   = @{}
+        "CE_Book.exe"  = @{}
+        "CE_Reptr.exe" = @{}
+        "CE_Lnch.exe"  = @{}
     }
 
     foreach ($it in $Items) {
@@ -189,20 +206,27 @@ function Export-ItemsToXlsx {
         $st = if ($it.CheckStatus) { $it.CheckStatus } else { "รอตรวจสอบ" }
         if ($statusCounts.ContainsKey($st)) { $statusCounts[$st]++ } else { $statusCounts[$st] = 1 }
 
-        if ($st -eq "พบไฟล์" -and -not [string]::IsNullOrWhiteSpace($it.FileVersion)) {
-            $verKey = $it.FileVersion
-            if ($versionCounts.ContainsKey($verKey)) { $versionCounts[$verKey]++ } else { $versionCounts[$verKey] = 1 }
+        $verPairs = @(
+            @("CE_Pos.exe",   $it.VerCePos),
+            @("CE_Dms.exe",   $it.VerCeDms),
+            @("CE_Book.exe",  $it.VerCeBook),
+            @("CE_Reptr.exe", $it.VerCeReptr),
+            @("CE_Lnch.exe",  $it.VerCeLnch)
+        )
+        foreach ($vp in $verPairs) {
+            $exeName = $vp[0]
+            $verVal  = $vp[1]
+            if (-not [string]::IsNullOrWhiteSpace($verVal) -and $verVal -ne "-") {
+                $map = $exeVersionMaps[$exeName]
+                if ($map.ContainsKey($verVal)) { $map[$verVal]++ } else { $map[$verVal] = 1 }
+            }
         }
 
         $statusStyle = 5
-        if ($st -eq "พบไฟล์") { $statusStyle = 2 }
+        if ($st -eq "พบครบ") { $statusStyle = 2 }
+        elseif ($st -eq "พบบางส่วน") { $statusStyle = 9 }
         elseif ($st -eq "ไม่พบไฟล์") { $statusStyle = 3 }
-        elseif ($st -eq "ออฟไลน์" -or $st -eq "Access Denied" -or $st -eq "ผิดพลาด") { $statusStyle = 4 }
-
-        $noteText = $it.Note
-        if ($it.TargetUsed -and $st -eq "พบไฟล์") {
-            $noteText = if ($noteText) { "$noteText | $($it.TargetUsed)" } else { $it.TargetUsed }
-        }
+        elseif ($st -in @("ออฟไลน์", "Access Denied", "ผิดพลาด")) { $statusStyle = 4 }
 
         $vals = @(
             $idx.ToString(),
@@ -212,11 +236,13 @@ function Export-ItemsToXlsx {
             $it.SerialNumber,
             $it.Location,
             $st,
-            $it.FileVersion,
-            $it.ProductVersion,
-            $it.FileModified,
+            $it.VerCePos,
+            $it.VerCeDms,
+            $it.VerCeBook,
+            $it.VerCeReptr,
+            $it.VerCeLnch,
             $it.CheckedAt,
-            $noteText
+            $it.Note
         )
 
         [void]$sbSheet1.Append("<row r=`"$rowNum`" ht=`"20`" customHeight=`"1`">")
@@ -224,9 +250,13 @@ function Export-ItemsToXlsx {
             $colLet = Convert-ColIndexToLetter ($c + 1)
             $cellRef = "${colLet}${rowNum}"
             $styleId = 5
-            if ($c -eq 0) { $styleId = 8 } # center
+            if ($c -eq 0) { $styleId = 8 }
             elseif ($c -eq 6) { $styleId = $statusStyle }
-            elseif ($c -eq 7 -and -not [string]::IsNullOrWhiteSpace($vals[$c])) { $styleId = 6 } # bold version
+            elseif ($c -ge 7 -and $c -le 11) {
+                if ($vals[$c] -eq "ไม่พบ") { $styleId = 3 }
+                elseif (-not [string]::IsNullOrWhiteSpace($vals[$c]) -and $vals[$c] -ne "-") { $styleId = 6 }
+                else { $styleId = 8 }
+            }
 
             if ($c -eq 0) {
                 [void]$sbSheet1.Append("<c r=`"$cellRef`" s=`"$styleId`"><v>$idx</v></c>")
@@ -243,65 +273,70 @@ function Export-ItemsToXlsx {
     [void]$sbSheet1.Append("<autoFilter ref=`"A1:${lastCol}${rowNum}`"/>")
     [void]$sbSheet1.Append('</worksheet>')
 
-    # เตรียมข้อมูล Sheet 2: สรุปเวอร์ชัน (Summary)
+    # Sheet 2: Summary แยกตามโปรแกรมทั้ง 5 ตัว และสรุปสถานะรวม
     $sbSheet2 = New-Object System.Text.StringBuilder
     [void]$sbSheet2.Append('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>')
     [void]$sbSheet2.Append('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">')
     [void]$sbSheet2.Append('<sheetFormatPr defaultRowHeight="20"/>')
-    [void]$sbSheet2.Append('<cols><col min="1" max="1" width="32" customWidth="1"/><col min="2" max="2" width="18" customWidth="1"/><col min="3" max="3" width="22" customWidth="1"/></cols>')
+    [void]$sbSheet2.Append('<cols><col min="1" max="1" width="24" customWidth="1"/><col min="2" max="2" width="24" customWidth="1"/><col min="3" max="3" width="18" customWidth="1"/><col min="4" max="4" width="18" customWidth="1"/></cols>')
     [void]$sbSheet2.Append('<sheetData>')
 
     $r2 = 1
     $nowText = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    [void]$sbSheet2.Append("<row r=`"$r2`" ht=`"26`" customHeight=`"1`"><c r=`"A$r2`" t=`"inlineStr`" s=`"1`"><is><t>$(Escape-XmlText 'รายงานสรุปเวอร์ชัน CE_Pos.exe')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"1`"><is><t></t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"1`"><is><t>$(Escape-XmlText $nowText)</t></is></c></row>")
+    [void]$sbSheet2.Append("<row r=`"$r2`" ht=`"26`" customHeight=`"1`"><c r=`"A$r2`" t=`"inlineStr`" s=`"1`"><is><t>$(Escape-XmlText 'รายงานสรุปเวอร์ชัน CENTAMAN')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"1`"><is><t></t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"1`"><is><t>$(Escape-XmlText "รวม $($Items.Count) เครื่อง")</t></is></c><c r=`"D$r2`" t=`"inlineStr`" s=`"1`"><is><t>$(Escape-XmlText $nowText)</t></is></c></row>")
     $r2++
-    [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText 'พาธไฟล์ที่ตรวจสอบ')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText $TargetRelativePath)</t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText "รวมทั้งหมด $($Items.Count) เครื่อง")</t></is></c></row>")
+    [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText 'โฟลเดอร์ที่ตรวจสอบ')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText $TargetFolder)</t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"5`"><is><t></t></is></c><c r=`"D$r2`" t=`"inlineStr`" s=`"5`"><is><t></t></is></c></row>")
     $r2 += 2
 
-    # ตารางสรุปแยกตาม File Version
-    [void]$sbSheet2.Append("<row r=`"$r2`" ht=`"24`" customHeight=`"1`"><c r=`"A$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'File Version ที่พบ')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'จำนวน (เครื่อง)')</t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'สัดส่วน (%)')</t></is></c></row>")
-    $foundTotal = $statusCounts["พบไฟล์"]
-    if ($versionCounts.Count -gt 0) {
-        foreach ($kv in ($versionCounts.GetEnumerator() | Sort-Object Value -Descending)) {
-            $r2++
-            $pct = if ($foundTotal -gt 0) { [math]::Round(($kv.Value / $foundTotal) * 100, 1) } else { 0 }
-            [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"6`"><is><t>$(Escape-XmlText $kv.Key)</t></is></c><c r=`"B$r2`" s=`"8`"><v>$($kv.Value)</v></c><c r=`"C$r2`" t=`"inlineStr`" s=`"8`"><is><t>$pct%</t></is></c></row>")
-        }
-    } else {
-        $r2++
-        [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText 'ยังไม่มีข้อมูลเวอร์ชันที่พบ')</t></is></c><c r=`"B$r2`" s=`"8`"><v>0</v></c><c r=`"C$r2`" t=`"inlineStr`" s=`"8`"><is><t>0%</t></is></c></row>")
-    }
-
-    $r2 += 2
-    # ตารางสรุปแยกตามสถานะ
+    # ตารางที่ 1: สรุปสถานะรวม
     [void]$sbSheet2.Append("<row r=`"$r2`" ht=`"24`" customHeight=`"1`"><c r=`"A$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'สรุปสถานะการตรวจสอบ')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'จำนวน (เครื่อง)')</t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'สัดส่วน (%)')</t></is></c></row>")
-    foreach ($stKey in @("พบไฟล์", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "ผิดพลาด", "รอตรวจสอบ")) {
+    foreach ($stKey in @("พบครบ", "พบบางส่วน", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "ผิดพลาด", "รอตรวจสอบ")) {
         $cnt = $statusCounts[$stKey]
         if ($cnt -eq 0 -and $stKey -in @("ผิดพลาด", "รอตรวจสอบ")) { continue }
         $r2++
         $pct = if ($Items.Count -gt 0) { [math]::Round(($cnt / $Items.Count) * 100, 1) } else { 0 }
         $stStyle = 5
-        if ($stKey -eq "พบไฟล์") { $stStyle = 2 }
+        if ($stKey -eq "พบครบ") { $stStyle = 2 }
+        elseif ($stKey -eq "พบบางส่วน") { $stStyle = 9 }
         elseif ($stKey -eq "ไม่พบไฟล์") { $stStyle = 3 }
         elseif ($stKey -in @("ออฟไลน์", "Access Denied", "ผิดพลาด")) { $stStyle = 4 }
         [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"$stStyle`"><is><t>$(Escape-XmlText $stKey)</t></is></c><c r=`"B$r2`" s=`"8`"><v>$cnt</v></c><c r=`"C$r2`" t=`"inlineStr`" s=`"8`"><is><t>$pct%</t></is></c></row>")
     }
 
+    $r2 += 2
+    # ตารางที่ 2: สรุปเวอร์ชันแยกตามไฟล์ทั้ง 5 โปรแกรม
+    [void]$sbSheet2.Append("<row r=`"$r2`" ht=`"24`" customHeight=`"1`"><c r=`"A$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'ชื่อโปรแกรม (.exe)')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'File Version ที่พบ')</t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'จำนวน (เครื่อง)')</t></is></c></row>")
+
+    foreach ($exeName in $exeVersionMaps.Keys) {
+        $map = $exeVersionMaps[$exeName]
+        if ($map.Count -eq 0) {
+            $r2++
+            [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText $exeName)</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"8`"><is><t>-</t></is></c><c r=`"C$r2`" s=`"8`"><v>0</v></c></row>")
+        } else {
+            foreach ($kv in ($map.GetEnumerator() | Sort-Object Value -Descending)) {
+                $r2++
+                $vStyle = if ($kv.Key -eq "ไม่พบ") { 3 } else { 6 }
+                [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"5`"><is><t>$(Escape-XmlText $exeName)</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"$vStyle`"><is><t>$(Escape-XmlText $kv.Key)</t></is></c><c r=`"C$r2`" s=`"8`"><v>$($kv.Value)</v></c></row>")
+            }
+        }
+    }
+
     [void]$sbSheet2.Append('</sheetData></worksheet>')
 
-    # Styles XML
+    # Styles XML (เพิ่ม style 9 = สีฟ้า/เขียวสำหรับ พบบางส่วน)
     $stylesXml = @'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="6">
+  <fonts count="7">
     <font><sz val="11"/><name val="Tahoma"/></font>
     <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>
     <font><b/><sz val="11"/><color rgb="FF166534"/><name val="Tahoma"/></font>
     <font><b/><sz val="11"/><color rgb="FF92400E"/><name val="Tahoma"/></font>
     <font><b/><sz val="11"/><color rgb="FF991B1B"/><name val="Tahoma"/></font>
     <font><b/><sz val="11"/><color rgb="FF1E3A8A"/><name val="Tahoma"/></font>
+    <font><b/><sz val="11"/><color rgb="FF075985"/><name val="Tahoma"/></font>
   </fonts>
-  <fills count="7">
+  <fills count="8">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/><bgColor indexed="64"/></patternFill></fill>
@@ -309,6 +344,7 @@ function Export-ItemsToXlsx {
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF0F766E"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE0F2FE"/><bgColor indexed="64"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -321,7 +357,7 @@ function Export-ItemsToXlsx {
     </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="9">
+  <cellXfs count="10">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
@@ -331,6 +367,7 @@ function Export-ItemsToXlsx {
     <xf numFmtId="0" fontId="5" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="1" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="6" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
   </cellXfs>
 </styleSheet>
 '@
@@ -358,7 +395,7 @@ function Export-ItemsToXlsx {
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets>
-    <sheet name="CE_Pos_Versions" sheetId="1" r:id="rId1"/>
+    <sheet name="CENTAMAN_Versions" sheetId="1" r:id="rId1"/>
     <sheet name="Summary" sheetId="2" r:id="rId2"/>
   </sheets>
 </workbook>
@@ -393,8 +430,8 @@ function Export-ItemsToXlsx {
 [xml]$xaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="CE_Pos Version Checker — ตรวจสอบเวอร์ชันโปรแกรมในวง LAN"
-        Height="740" Width="1180" MinHeight="600" MinWidth="920"
+        Title="CENTAMAN Version Checker — ตรวจสอบเวอร์ชันโปรแกรมในวง LAN"
+        Height="770" Width="1340" MinHeight="620" MinWidth="1020"
         WindowStartupLocation="CenterScreen"
         Background="#F1F5F9" FontFamily="Segoe UI, Tahoma">
 
@@ -433,6 +470,27 @@ function Export-ItemsToXlsx {
             <Setter Property="BorderBrush" Value="#CBD5E1"/>
             <Setter Property="BorderThickness" Value="1"/>
         </Style>
+
+        <Style x:Key="VersionCellStyle" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="#1D4ED8"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Style.Triggers>
+                <Trigger Property="Text" Value="ไม่พบ">
+                    <Setter Property="Foreground" Value="#D97706"/>
+                    <Setter Property="FontWeight" Value="SemiBold"/>
+                    <Setter Property="FontFamily" Value="Segoe UI, Tahoma"/>
+                    <Setter Property="FontSize" Value="11.5"/>
+                </Trigger>
+                <Trigger Property="Text" Value="-">
+                    <Setter Property="Foreground" Value="#94A3B8"/>
+                    <Setter Property="FontWeight" Value="Normal"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -445,15 +503,15 @@ function Export-ItemsToXlsx {
         </Grid.RowDefinitions>
 
         <!-- ROW 0: HEADER -->
-        <Border Grid.Row="0" Background="#0F172A" Padding="18,14">
+        <Border Grid.Row="0" Background="#0F172A" Padding="18,13">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="CE_Pos Version Checker (LAN Scanner)" Foreground="#FFFFFF" FontSize="19" FontWeight="Bold"/>
-                    <TextBlock Text="ดึงรายชื่อเครื่องจากระบบ IT Inventory • เลือกเครื่องที่ต้องการเช็กเวอร์ชัน (File Version 4 หลัก) • Export เป็น Excel (.xlsx)"
+                    <TextBlock Text="CENTAMAN Version Checker (LAN Scanner)" Foreground="#FFFFFF" FontSize="19" FontWeight="Bold"/>
+                    <TextBlock Text="เช็กเวอร์ชัน (File Version 4 หลัก) ของ CE_Pos, CE_Dms, CE_Book, CE_Reptr และ CE_Lnch พร้อมกันทุกเครื่องในวง LAN • Export เป็น Excel (.xlsx)"
                                Foreground="#94A3B8" FontSize="12" Margin="0,3,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -466,15 +524,15 @@ function Export-ItemsToXlsx {
         </Border>
 
         <!-- ROW 1: CONTROLS CARD -->
-        <Border Grid.Row="1" Background="#FFFFFF" Margin="14,12,14,0" Padding="14,12" CornerRadius="10" BorderBrush="#E2E8F0" BorderThickness="1">
+        <Border Grid.Row="1" Background="#FFFFFF" Margin="14,12,14,0" Padding="14,11" CornerRadius="10" BorderBrush="#E2E8F0" BorderThickness="1">
             <StackPanel>
                 <!-- Filter & Selection Row -->
-                <Grid Margin="0,0,0,10">
+                <Grid Margin="0,0,0,9">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="150"/>
+                        <ColumnDefinition Width="140"/>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="150"/>
+                        <ColumnDefinition Width="140"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
@@ -488,7 +546,7 @@ function Export-ItemsToXlsx {
 
                     <TextBlock Grid.Column="4" Text="ค้นหา:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,6,0"/>
                     <TextBox Grid.Column="5" x:Name="TxtSearch" Height="30" VerticalContentAlignment="Center" Padding="8,0"
-                             BorderBrush="#CBD5E1" Margin="0,0,12,0" ToolTip="ค้นหาตามชื่อเครื่อง, IP, Location, SN หรือเวอร์ชัน"/>
+                             BorderBrush="#CBD5E1" Margin="0,0,12,0" ToolTip="ค้นหาตามชื่อเครื่อง, IP, Location, SN หรือเลขเวอร์ชัน"/>
 
                     <StackPanel Grid.Column="6" Orientation="Horizontal">
                         <Button x:Name="BtnSelectAll" Content="☑ เลือกที่แสดงทั้งหมด" Style="{StaticResource OutlineButton}" Margin="0,0,6,0"/>
@@ -496,32 +554,49 @@ function Export-ItemsToXlsx {
                     </StackPanel>
                 </Grid>
 
-                <!-- Path, Credentials & Action Row -->
-                <Grid>
+                <!-- Target Folder & Executable Checkboxes Row -->
+                <Grid Margin="0,0,0,9">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="260"/>
+                        <ColumnDefinition Width="180"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="โฟลเดอร์ปลายทาง:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,6,0"/>
+                    <TextBox Grid.Column="1" x:Name="TxtFolderPath" Text="D$\CENTAMAN" Height="30" VerticalContentAlignment="Center"
+                             Padding="8,0" FontFamily="Consolas" FontSize="12.5" BorderBrush="#CBD5E1" Margin="0,0,14,0"
+                             ToolTip="โฟลเดอร์แบบ Admin Share เช่น D$\CENTAMAN (ระบบจะเติม \\ชื่อเครื่อง\ ให้อัตโนมัติ)"/>
+
+                    <TextBlock Grid.Column="2" Text="ไฟล์ที่ต้องการเช็ก:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,10,0"/>
+                    <WrapPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                        <CheckBox x:Name="ChkExePos"   Content="CE_Pos.exe"   IsChecked="True" FontFamily="Consolas" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,14,0" Cursor="Hand"/>
+                        <CheckBox x:Name="ChkExeDms"   Content="CE_Dms.exe"   IsChecked="True" FontFamily="Consolas" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,14,0" Cursor="Hand"/>
+                        <CheckBox x:Name="ChkExeBook"  Content="CE_Book.exe"  IsChecked="True" FontFamily="Consolas" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,14,0" Cursor="Hand"/>
+                        <CheckBox x:Name="ChkExeReptr" Content="CE_Reptr.exe" IsChecked="True" FontFamily="Consolas" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,14,0" Cursor="Hand"/>
+                        <CheckBox x:Name="ChkExeLnch"  Content="CE_Lnch.exe"  IsChecked="True" FontFamily="Consolas" FontWeight="Bold" Foreground="#0F172A" Margin="0,0,8,0"  Cursor="Hand"/>
+                    </WrapPanel>
+                </Grid>
+
+                <!-- Credentials & Action Row -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <TextBlock Grid.Column="0" Text="พาธไฟล์ปลายทาง:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#334155" Margin="0,0,6,0"/>
-                    <TextBox Grid.Column="1" x:Name="TxtFilePath" Text="D$\CENTAMAN\CE_Pos.exe" Height="32" VerticalContentAlignment="Center"
-                             Padding="8,0" FontFamily="Consolas" FontSize="12.5" BorderBrush="#CBD5E1" Margin="0,0,12,0"
-                             ToolTip="พาธแบบ Admin Share เช่น D$\CENTAMAN\CE_Pos.exe (ระบบจะเติม \\ชื่อเครื่อง\ ให้อัตโนมัติ)"/>
+                    <CheckBox Grid.Column="0" x:Name="ChkUseCreds" Content="ใช้ User/Pass Admin อื่น (สำหรับเครื่อง Workgroup)" VerticalAlignment="Center"
+                              Foreground="#475569" FontWeight="SemiBold" Margin="0,0,12,0"/>
 
-                    <CheckBox Grid.Column="2" x:Name="ChkUseCreds" Content="ใช้ User/Pass Admin อื่น" VerticalAlignment="Center"
-                              Foreground="#475569" FontWeight="SemiBold" Margin="0,0,10,0"/>
-
-                    <StackPanel Grid.Column="3" x:Name="PanelCreds" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
+                    <StackPanel Grid.Column="1" x:Name="PanelCreds" Orientation="Horizontal" Visibility="Collapsed" VerticalAlignment="Center">
                         <TextBlock Text="User:" VerticalAlignment="Center" Foreground="#475569" Margin="0,0,4,0"/>
-                        <TextBox x:Name="TxtCredUser" Width="115" Height="28" VerticalContentAlignment="Center" Padding="6,0" Margin="0,0,8,0" BorderBrush="#CBD5E1"/>
+                        <TextBox x:Name="TxtCredUser" Width="130" Height="28" VerticalContentAlignment="Center" Padding="6,0" Margin="0,0,8,0" BorderBrush="#CBD5E1"/>
                         <TextBlock Text="Pass:" VerticalAlignment="Center" Foreground="#475569" Margin="0,0,4,0"/>
-                        <PasswordBox x:Name="TxtCredPass" Width="115" Height="28" VerticalContentAlignment="Center" Padding="6,0" BorderBrush="#CBD5E1"/>
+                        <PasswordBox x:Name="TxtCredPass" Width="130" Height="28" VerticalContentAlignment="Center" Padding="6,0" BorderBrush="#CBD5E1"/>
                     </StackPanel>
 
-                    <StackPanel Grid.Column="4" Orientation="Horizontal">
+                    <StackPanel Grid.Column="2" Orientation="Horizontal">
                         <Button x:Name="BtnStartScan" Content="▶ เริ่มตรวจสอบเวอร์ชัน" Style="{StaticResource ModernButton}"
                                 Background="#059669" Foreground="White" Margin="0,0,6,0" Padding="16,8"/>
                         <Button x:Name="BtnStopScan" Content="⏹ หยุด" Style="{StaticResource ModernButton}"
@@ -549,7 +624,10 @@ function Export-ItemsToXlsx {
                         <TextBlock x:Name="LblStatSelected" Text="ที่เลือก: 0" FontWeight="Bold" Foreground="#3730A3" FontSize="12"/>
                     </Border>
                     <Border Background="#DCFCE7" CornerRadius="6" Padding="8,4" Margin="0,0,6,0">
-                        <TextBlock x:Name="LblStatFound" Text="พบไฟล์: 0" FontWeight="Bold" Foreground="#166534" FontSize="12"/>
+                        <TextBlock x:Name="LblStatFoundAll" Text="พบครบ: 0" FontWeight="Bold" Foreground="#166534" FontSize="12"/>
+                    </Border>
+                    <Border Background="#E0F2FE" CornerRadius="6" Padding="8,4" Margin="0,0,6,0">
+                        <TextBlock x:Name="LblStatPartial" Text="พบบางส่วน: 0" FontWeight="Bold" Foreground="#075985" FontSize="12"/>
                     </Border>
                     <Border Background="#FEF3C7" CornerRadius="6" Padding="8,4" Margin="0,0,6,0">
                         <TextBlock x:Name="LblStatNotFound" Text="ไม่พบไฟล์: 0" FontWeight="Bold" Foreground="#92400E" FontSize="12"/>
@@ -558,7 +636,7 @@ function Export-ItemsToXlsx {
                         <TextBlock x:Name="LblStatOffline" Text="ออฟไลน์/ติดสิทธิ์: 0" FontWeight="Bold" Foreground="#991B1B" FontSize="12"/>
                     </Border>
                 </StackPanel>
-                <TextBlock Grid.Column="1" x:Name="LblVersionSummary" Text="สรุปเวอร์ชันที่พบ: -"
+                <TextBlock Grid.Column="1" x:Name="LblVersionSummary" Text="สรุปเวอร์ชัน CE_Pos: -"
                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="#1E3A8A" FontWeight="SemiBold" FontSize="12"
                            ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             </Grid>
@@ -571,13 +649,13 @@ function Export-ItemsToXlsx {
                       GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#F1F5F9"
                       HeadersVisibility="Column" RowHeight="32" ColumnHeaderHeight="34"
                       Background="White" BorderThickness="0" AlternatingRowBackground="#FAFCFF"
-                      FontSize="12.5">
+                      FontSize="12">
                 <DataGrid.ColumnHeaderStyle>
                     <Style TargetType="DataGridColumnHeader">
                         <Setter Property="Background" Value="#F8FAFC"/>
                         <Setter Property="Foreground" Value="#1E293B"/>
                         <Setter Property="FontWeight" Value="Bold"/>
-                        <Setter Property="Padding" Value="8,4"/>
+                        <Setter Property="Padding" Value="6,4"/>
                         <Setter Property="BorderBrush" Value="#E2E8F0"/>
                         <Setter Property="BorderThickness" Value="0,0,0,1"/>
                     </Style>
@@ -587,13 +665,13 @@ function Export-ItemsToXlsx {
                         <MenuItem x:Name="CtxScanSelectedRow" Header="▶ สแกนเฉพาะแถวที่ไฮไลต์นี้"/>
                         <MenuItem x:Name="CtxOpenFolder" Header="📂 เปิดโฟลเดอร์ CENTAMAN ของเครื่องนี้"/>
                         <Separator/>
-                        <MenuItem x:Name="CtxCopyVersion" Header="📋 คัดลอกชื่อเครื่องและเวอร์ชัน"/>
+                        <MenuItem x:Name="CtxCopyVersion" Header="📋 คัดลอกชื่อเครื่องและเวอร์ชันทั้ง 5 ตัว"/>
                         <MenuItem x:Name="CtxCheckSelected" Header="☑ ติ๊กเลือกแถวที่ไฮไลต์"/>
                         <MenuItem x:Name="CtxUncheckSelected" Header="☐ เอาติ๊กออกแถวที่ไฮไลต์"/>
                     </ContextMenu>
                 </DataGrid.ContextMenu>
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn Header="เลือก" Width="52" CanUserSort="True" SortMemberPath="IsSelected">
+                    <DataGridTemplateColumn Header="เลือก" Width="48" CanUserSort="True" SortMemberPath="IsSelected">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -601,18 +679,18 @@ function Export-ItemsToXlsx {
                             </DataTemplate>
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
-                    <DataGridTextColumn Header="หมวดหมู่" Binding="{Binding Category}" Width="88" IsReadOnly="True"/>
-                    <DataGridTextColumn Header="ชื่อเครื่อง" Binding="{Binding ComputerName}" Width="150" IsReadOnly="True">
+                    <DataGridTextColumn Header="หมวด" Binding="{Binding Category}" Width="72" IsReadOnly="True"/>
+                    <DataGridTextColumn Header="ชื่อเครื่อง" Binding="{Binding ComputerName}" Width="130" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="FontWeight" Value="SemiBold"/>
                                 <Setter Property="Foreground" Value="#0F172A"/>
                                 <Setter Property="VerticalAlignment" Value="Center"/>
-                                <Setter Property="Padding" Value="6,0"/>
+                                <Setter Property="Padding" Value="4,0"/>
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="IP Address" Binding="{Binding IPAddress}" Width="115" IsReadOnly="True">
+                    <DataGridTextColumn Header="IP Address" Binding="{Binding IPAddress}" Width="105" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="FontFamily" Value="Consolas"/>
@@ -621,7 +699,7 @@ function Export-ItemsToXlsx {
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="Location" Binding="{Binding Location}" Width="145" IsReadOnly="True">
+                    <DataGridTextColumn Header="Location" Binding="{Binding Location}" Width="120" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="VerticalAlignment" Value="Center"/>
@@ -630,17 +708,7 @@ function Export-ItemsToXlsx {
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="Serial Number" Binding="{Binding SerialNumber}" Width="115" IsReadOnly="True">
-                        <DataGridTextColumn.ElementStyle>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="FontFamily" Value="Consolas"/>
-                                <Setter Property="Foreground" Value="#475569"/>
-                                <Setter Property="VerticalAlignment" Value="Center"/>
-                                <Setter Property="Padding" Value="4,0"/>
-                            </Style>
-                        </DataGridTextColumn.ElementStyle>
-                    </DataGridTextColumn>
-                    <DataGridTextColumn Header="สถานะเช็ก" Binding="{Binding CheckStatus}" Width="115" IsReadOnly="True">
+                    <DataGridTextColumn Header="สถานะ" Binding="{Binding CheckStatus}" Width="96" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="FontWeight" Value="Bold"/>
@@ -648,8 +716,11 @@ function Export-ItemsToXlsx {
                                 <Setter Property="HorizontalAlignment" Value="Center"/>
                                 <Setter Property="Foreground" Value="#64748B"/>
                                 <Style.Triggers>
-                                    <Trigger Property="Text" Value="พบไฟล์">
+                                    <Trigger Property="Text" Value="พบครบ">
                                         <Setter Property="Foreground" Value="#15803D"/>
+                                    </Trigger>
+                                    <Trigger Property="Text" Value="พบบางส่วน">
+                                        <Setter Property="Foreground" Value="#0284C7"/>
                                     </Trigger>
                                     <Trigger Property="Text" Value="ไม่พบไฟล์">
                                         <Setter Property="Foreground" Value="#D97706"/>
@@ -670,37 +741,11 @@ function Export-ItemsToXlsx {
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="File Version" Binding="{Binding FileVersion}" Width="125" IsReadOnly="True">
-                        <DataGridTextColumn.ElementStyle>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="FontFamily" Value="Consolas"/>
-                                <Setter Property="FontWeight" Value="Bold"/>
-                                <Setter Property="FontSize" Value="13"/>
-                                <Setter Property="Foreground" Value="#1D4ED8"/>
-                                <Setter Property="VerticalAlignment" Value="Center"/>
-                                <Setter Property="HorizontalAlignment" Value="Center"/>
-                            </Style>
-                        </DataGridTextColumn.ElementStyle>
-                    </DataGridTextColumn>
-                    <DataGridTextColumn Header="Product Ver." Binding="{Binding ProductVersion}" Width="88" IsReadOnly="True">
-                        <DataGridTextColumn.ElementStyle>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="FontFamily" Value="Consolas"/>
-                                <Setter Property="Foreground" Value="#64748B"/>
-                                <Setter Property="VerticalAlignment" Value="Center"/>
-                                <Setter Property="HorizontalAlignment" Value="Center"/>
-                            </Style>
-                        </DataGridTextColumn.ElementStyle>
-                    </DataGridTextColumn>
-                    <DataGridTextColumn Header="วันที่แก้ไขไฟล์" Binding="{Binding FileModified}" Width="125" IsReadOnly="True">
-                        <DataGridTextColumn.ElementStyle>
-                            <Style TargetType="TextBlock">
-                                <Setter Property="VerticalAlignment" Value="Center"/>
-                                <Setter Property="HorizontalAlignment" Value="Center"/>
-                                <Setter Property="Foreground" Value="#475569"/>
-                            </Style>
-                        </DataGridTextColumn.ElementStyle>
-                    </DataGridTextColumn>
+                    <DataGridTextColumn x:Name="ColCePos"   Header="CE_Pos.exe"   Binding="{Binding VerCePos}"   Width="108" IsReadOnly="True" ElementStyle="{StaticResource VersionCellStyle}"/>
+                    <DataGridTextColumn x:Name="ColCeDms"   Header="CE_Dms.exe"   Binding="{Binding VerCeDms}"   Width="108" IsReadOnly="True" ElementStyle="{StaticResource VersionCellStyle}"/>
+                    <DataGridTextColumn x:Name="ColCeBook"  Header="CE_Book.exe"  Binding="{Binding VerCeBook}"  Width="108" IsReadOnly="True" ElementStyle="{StaticResource VersionCellStyle}"/>
+                    <DataGridTextColumn x:Name="ColCeReptr" Header="CE_Reptr.exe" Binding="{Binding VerCeReptr}" Width="108" IsReadOnly="True" ElementStyle="{StaticResource VersionCellStyle}"/>
+                    <DataGridTextColumn x:Name="ColCeLnch"  Header="CE_Lnch.exe"  Binding="{Binding VerCeLnch}"  Width="108" IsReadOnly="True" ElementStyle="{StaticResource VersionCellStyle}"/>
                     <DataGridTextColumn Header="หมายเหตุ" Binding="{Binding Note}" Width="*" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
@@ -745,7 +790,12 @@ $cmbCheckStatus  = $window.FindName("CmbCheckStatus")
 $txtSearch       = $window.FindName("TxtSearch")
 $btnSelectAll    = $window.FindName("BtnSelectAll")
 $btnDeselectAll  = $window.FindName("BtnDeselectAll")
-$txtFilePath     = $window.FindName("TxtFilePath")
+$txtFolderPath   = $window.FindName("TxtFolderPath")
+$chkExePos       = $window.FindName("ChkExePos")
+$chkExeDms       = $window.FindName("ChkExeDms")
+$chkExeBook      = $window.FindName("ChkExeBook")
+$chkExeReptr     = $window.FindName("ChkExeReptr")
+$chkExeLnch      = $window.FindName("ChkExeLnch")
 $chkUseCreds     = $window.FindName("ChkUseCreds")
 $panelCreds      = $window.FindName("PanelCreds")
 $txtCredUser     = $window.FindName("TxtCredUser")
@@ -756,13 +806,20 @@ $btnExportXlsx   = $window.FindName("BtnExportXlsx")
 $btnExportCsv    = $window.FindName("BtnExportCsv")
 $lblStatTotal    = $window.FindName("LblStatTotal")
 $lblStatSelected = $window.FindName("LblStatSelected")
-$lblStatFound    = $window.FindName("LblStatFound")
+$lblStatFoundAll = $window.FindName("LblStatFoundAll")
+$lblStatPartial  = $window.FindName("LblStatPartial")
 $lblStatNotFound = $window.FindName("LblStatNotFound")
 $lblStatOffline  = $window.FindName("LblStatOffline")
 $lblVersionSum   = $window.FindName("LblVersionSummary")
 $gridDevices     = $window.FindName("GridDevices")
 $lblStatus       = $window.FindName("LblStatus")
 $progBar         = $window.FindName("ProgBar")
+
+$colCePos   = $window.FindName("ColCePos")
+$colCeDms   = $window.FindName("ColCeDms")
+$colCeBook  = $window.FindName("ColCeBook")
+$colCeReptr = $window.FindName("ColCeReptr")
+$colCeLnch  = $window.FindName("ColCeLnch")
 
 $ctxScanSelectedRow = $window.FindName("CtxScanSelectedRow")
 $ctxOpenFolder      = $window.FindName("CtxOpenFolder")
@@ -771,12 +828,12 @@ $ctxCheckSelected   = $window.FindName("CtxCheckSelected")
 $ctxUncheckSelected = $window.FindName("CtxUncheckSelected")
 
 # Data collection & view
-$script:AllItems = New-Object 'System.Collections.ObjectModel.ObservableCollection[DeviceCheckItem]'
+$script:AllItems = New-Object 'System.Collections.ObjectModel.ObservableCollection[DeviceCheckItemV2]'
 $gridDevices.ItemsSource = $script:AllItems
 $script:CollectionView = [System.Windows.Data.CollectionViewSource]::GetDefaultView($script:AllItems)
 
 # Initialize dropdowns
-@("ทั้งหมด", "พบไฟล์", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "รอตรวจสอบ") | ForEach-Object { [void]$cmbCheckStatus.Items.Add($_) }
+@("ทั้งหมด", "พบครบ", "พบบางส่วน", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "รอตรวจสอบ") | ForEach-Object { [void]$cmbCheckStatus.Items.Add($_) }
 $cmbCheckStatus.SelectedIndex = 0
 [void]$cmbCategory.Items.Add("ทั้งหมด")
 $cmbCategory.SelectedIndex = 0
@@ -795,47 +852,66 @@ $script:CloudAsync = $null
 # =====================================================================
 # HELPER FUNCTIONS (UI & FILTERING)
 # =====================================================================
+function Get-SelectedExecutables {
+    $list = @()
+    if ($chkExePos.IsChecked)   { $list += "CE_Pos.exe" }
+    if ($chkExeDms.IsChecked)   { $list += "CE_Dms.exe" }
+    if ($chkExeBook.IsChecked)  { $list += "CE_Book.exe" }
+    if ($chkExeReptr.IsChecked) { $list += "CE_Reptr.exe" }
+    if ($chkExeLnch.IsChecked)  { $list += "CE_Lnch.exe" }
+    return $list
+}
+
+function Update-ColumnVisibility {
+    $colCePos.Visibility   = if ($chkExePos.IsChecked)   { "Visible" } else { "Collapsed" }
+    $colCeDms.Visibility   = if ($chkExeDms.IsChecked)   { "Visible" } else { "Collapsed" }
+    $colCeBook.Visibility  = if ($chkExeBook.IsChecked)  { "Visible" } else { "Collapsed" }
+    $colCeReptr.Visibility = if ($chkExeReptr.IsChecked) { "Visible" } else { "Collapsed" }
+    $colCeLnch.Visibility  = if ($chkExeLnch.IsChecked)  { "Visible" } else { "Collapsed" }
+}
+
 function Update-Stats {
     $total = $script:AllItems.Count
     $selected = 0
-    $found = 0
+    $foundAll = 0
+    $partial = 0
     $notFound = 0
     $offline = 0
-    $verMap = @{}
+    $posVerMap = @{}
 
     foreach ($it in $script:AllItems) {
         if ($it.IsSelected) { $selected++ }
         switch ($it.CheckStatus) {
-            "พบไฟล์" {
-                $found++
-                if ($it.FileVersion) {
-                    if ($verMap.ContainsKey($it.FileVersion)) { $verMap[$it.FileVersion]++ } else { $verMap[$it.FileVersion] = 1 }
-                }
-            }
-            "ไม่พบไฟล์" { $notFound++ }
-            "ออฟไลน์" { $offline++ }
+            "พบครบ"      { $foundAll++ }
+            "พบบางส่วน"   { $partial++ }
+            "ไม่พบไฟล์"    { $notFound++ }
+            "ออฟไลน์"     { $offline++ }
             "Access Denied" { $offline++ }
-            "ผิดพลาด" { $offline++ }
+            "ผิดพลาด"     { $offline++ }
+        }
+        if ($it.VerCePos -and $it.VerCePos -ne "ไม่พบ" -and $it.VerCePos -ne "-") {
+            if ($posVerMap.ContainsKey($it.VerCePos)) { $posVerMap[$it.VerCePos]++ } else { $posVerMap[$it.VerCePos] = 1 }
         }
     }
 
     $lblStatTotal.Text    = "ทั้งหมด: $total"
     $lblStatSelected.Text = "ที่เลือก: $selected"
-    $lblStatFound.Text    = "พบไฟล์: $found"
+    $lblStatFoundAll.Text = "พบครบ: $foundAll"
+    $lblStatPartial.Text  = "พบบางส่วน: $partial"
     $lblStatNotFound.Text = "ไม่พบไฟล์: $notFound"
     $lblStatOffline.Text  = "ออฟไลน์/ติดสิทธิ์: $offline"
 
-    if ($verMap.Count -gt 0) {
-        $parts = $verMap.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) ($($_.Value) เครื่อง)" }
-        $lblVersionSum.Text = "สรุปเวอร์ชันที่พบ: " + ($parts -join "  |  ")
+    if ($posVerMap.Count -gt 0) {
+        $parts = $posVerMap.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { "$($_.Key) ($($_.Value) เครื่อง)" }
+        $lblVersionSum.Text = "สรุปเวอร์ชัน CE_Pos: " + ($parts -join "  |  ")
     } else {
-        $lblVersionSum.Text = "สรุปเวอร์ชันที่พบ: -"
+        $lblVersionSum.Text = "สรุปเวอร์ชัน CE_Pos: -"
     }
 }
 
 $script:CollectionView.Filter = [Predicate[object]]{
     param($obj)
-    $item = [DeviceCheckItem]$obj
+    $item = [DeviceCheckItemV2]$obj
     $cat = [string]$cmbCategory.SelectedItem
     if ($cat -and $cat -ne "ทั้งหมด" -and $item.Category -ne $cat) { return $false }
 
@@ -849,7 +925,11 @@ $script:CollectionView.Filter = [Predicate[object]]{
                  ($item.IPAddress.ToLower().Contains($qLow)) -or
                  ($item.Location.ToLower().Contains($qLow)) -or
                  ($item.SerialNumber.ToLower().Contains($qLow)) -or
-                 ($item.FileVersion.ToLower().Contains($qLow)) -or
+                 ($item.VerCePos.ToLower().Contains($qLow)) -or
+                 ($item.VerCeDms.ToLower().Contains($qLow)) -or
+                 ($item.VerCeBook.ToLower().Contains($qLow)) -or
+                 ($item.VerCeReptr.ToLower().Contains($qLow)) -or
+                 ($item.VerCeLnch.ToLower().Contains($qLow)) -or
                  ($item.Category.ToLower().Contains($qLow))
         if (-not $match) { return $false }
     }
@@ -865,7 +945,6 @@ function Refresh-CategoryDropdown {
     $prev = [string]$cmbCategory.SelectedItem
     $cats = @("ทั้งหมด")
     $unique = $script:AllItems | Select-Object -ExpandProperty Category -Unique | Sort-Object
-    # จัดให้ POS ขึ้นก่อนเสมอถ้ามี
     if ($unique -contains "POS") { $cats += "POS" }
     foreach ($u in $unique) {
         if ($u -and $u -ne "POS") { $cats += $u }
@@ -901,7 +980,7 @@ $script:CloudTimer.Add_Tick({
         if ($payload -and $payload.Success) {
             $script:AllItems.Clear()
             foreach ($d in $payload.Devices) {
-                $item = New-Object DeviceCheckItem
+                $item = New-Object DeviceCheckItemV2
                 $item.IsSelected   = $true
                 $item.Category     = if ($d.collection) { [string]$d.collection } else { "Unknown" }
                 $item.ComputerName = if ($d.ComputerName) { [string]$d.ComputerName } elseif ($d.Name) { [string]$d.Name } else { "" }
@@ -912,7 +991,6 @@ $script:CloudTimer.Add_Tick({
                 $item.DeviceStatus = if ($d.Status) { [string]$d.Status } else { "" }
                 $item.CheckStatus  = "รอตรวจสอบ"
 
-                # Subscribe to IsSelected changes for live counter
                 $item.add_PropertyChanged({
                     param($s, $e)
                     if ($e.PropertyName -eq "IsSelected") { Update-Stats }
@@ -922,7 +1000,7 @@ $script:CloudTimer.Add_Tick({
             Refresh-CategoryDropdown
             Apply-Filter
             $srcNote = if ($payload.Source -eq "computers") { "จาก /api/relay/computers" } else { "จาก /api/relay/devices (สำรอง)" }
-            $lblStatus.Text = "โหลดรายชื่อจากระบบสำเร็จ ($($script:AllItems.Count) เครื่อง $srcNote) — เลือกเครื่องที่ต้องการแล้วกด 'เริ่มตรวจสอบเวอร์ชัน'"
+            $lblStatus.Text = "โหลดรายชื่อจากระบบสำเร็จ ($($script:AllItems.Count) เครื่อง $srcNote) — เลือกเครื่องและไฟล์ที่ต้องการแล้วกด 'เริ่มตรวจสอบเวอร์ชัน'"
         } else {
             $errMsg = if ($payload) { $payload.Error } else { "ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้" }
             $lblStatus.Text = "โหลดรายชื่อไม่สำเร็จ: $errMsg (สามารถกด '+ เพิ่มเครื่องเอง' ได้)"
@@ -956,7 +1034,6 @@ function Start-LoadFromCloud {
             $list = Invoke-RestMethod -Uri "$serverUrl/api/relay/computers" -Headers $headers -Method Get -TimeoutSec 45 -ErrorAction Stop
             return [PSCustomObject]@{ Success = $true; Source = "computers"; Devices = @($list); Error = "" }
         } catch {
-            # Fallback ไปยัง /api/relay/devices กรณี Server ยังไม่ได้อัปเดต endpoint ใหม่
             try {
                 $list2 = Invoke-RestMethod -Uri "$serverUrl/api/relay/devices" -Headers $headers -Method Get -TimeoutSec 45 -ErrorAction Stop
                 return [PSCustomObject]@{ Success = $true; Source = "devices"; Devices = @($list2); Error = "" }
@@ -971,16 +1048,27 @@ function Start-LoadFromCloud {
 }
 
 # =====================================================================
-# PARALLEL LAN SCANNER ENGINE (RunspacePool + DispatcherTimer)
+# PARALLEL LAN SCANNER ENGINE (สแกนทั้ง 5 ไฟล์ในรอบเดียวต่อเครื่อง)
 # =====================================================================
 $script:ScanWorkerBlock = {
-    param($ComputerName, $IPAddress, $RelativePath, $UseCreds, $CredUser, $CredPass)
+    param($ComputerName, $IPAddress, $RelativeFolder, $SelectedExes, $UseCreds, $CredUser, $CredPass)
 
     $checkedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    $relClean = $RelativePath.Trim().TrimStart('\')
-    $shareRoot = ($relClean -split '\\')[0]
+    $relFolder = $RelativeFolder.Trim().Trim('\')
+    $shareRoot = ($relFolder -split '\\')[0]
 
-    # เตรียมรายชื่อ Target ที่จะลองติดต่อ (ลองชื่อเครื่องก่อน แล้วค่อย fallback เป็น IP)
+    $outObj = [ordered]@{
+        CheckStatus = "ผิดพลาด"
+        VerCePos    = "-"
+        VerCeDms    = "-"
+        VerCeBook   = "-"
+        VerCeReptr  = "-"
+        VerCeLnch   = "-"
+        CheckedAt   = $checkedAt
+        TargetUsed  = ""
+        Note        = ""
+    }
+
     $candidates = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrWhiteSpace($ComputerName) -and $ComputerName -ne "N/A") {
         $candidates.Add($ComputerName.Trim())
@@ -990,12 +1078,11 @@ $script:ScanWorkerBlock = {
     }
 
     if ($candidates.Count -eq 0) {
-        return [PSCustomObject]@{
-            CheckStatus = "ผิดพลาด"; FileVersion = ""; ProductVersion = ""; FileModified = ""; CheckedAt = $checkedAt; TargetUsed = ""; Note = "ไม่มีทั้งชื่อเครื่องและ IP"
-        }
+        $outObj.Note = "ไม่มีทั้งชื่อเครื่องและ IP"
+        return [PSCustomObject]$outObj
     }
 
-    # 1. ทดสอบ Ping หรือ TCP Port 445 (เผื่อเครื่องปลายทางบล็อก ICMP)
+    # 1. ทดสอบ Ping หรือ TCP Port 445
     $resolvedHost = $null
     $ping = New-Object System.Net.NetworkInformation.Ping
     try {
@@ -1003,40 +1090,28 @@ $script:ScanWorkerBlock = {
             $online = $false
             try {
                 $reply = $ping.Send($cand, 1000)
-                if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) {
-                    $online = $true
-                }
+                if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $online = $true }
             } catch {}
 
             if (-not $online) {
-                # ลองทดสอบ TCP 445 (SMB)
                 $tcp = New-Object System.Net.Sockets.TcpClient
                 try {
                     $ar = $tcp.BeginConnect($cand, 445, $null, $null)
-                    if ($ar.AsyncWaitHandle.WaitOne(800, $false) -and $tcp.Connected) {
-                        $online = $true
-                    }
-                } catch {} finally {
-                    $tcp.Close()
-                }
+                    if ($ar.AsyncWaitHandle.WaitOne(800, $false) -and $tcp.Connected) { $online = $true }
+                } catch {} finally { $tcp.Close() }
             }
 
-            if ($online) {
-                $resolvedHost = $cand
-                break
-            }
+            if ($online) { $resolvedHost = $cand; break }
         }
-    } finally {
-        $ping.Dispose()
-    }
+    } finally { $ping.Dispose() }
 
     if (-not $resolvedHost) {
-        return [PSCustomObject]@{
-            CheckStatus = "ออฟไลน์"; FileVersion = ""; ProductVersion = ""; FileModified = ""; CheckedAt = $checkedAt; TargetUsed = ""; Note = "ไม่สามารถ Ping หรือเชื่อมต่อพอร์ต 445 ได้"
-        }
+        $outObj.CheckStatus = "ออฟไลน์"
+        $outObj.Note = "ไม่สามารถ Ping หรือเชื่อมต่อพอร์ต 445 ได้"
+        return [PSCustomObject]$outObj
     }
 
-    # 2. กรณีระบุ Credential เพิ่มเติม ให้เชื่อมต่อ IPC$ ก่อน
+    # 2. กรณีระบุ Credential เพิ่มเติม
     $didNetUse = $false
     if ($UseCreds -and -not [string]::IsNullOrWhiteSpace($CredUser)) {
         try {
@@ -1045,87 +1120,91 @@ $script:ScanWorkerBlock = {
         } catch {}
     }
 
-    # 3. ตรวจสอบไฟล์และดึง FileVersion 4 หลัก
-    $uncPath = "\\$resolvedHost\$relClean"
+    $uncFolder = "\\$resolvedHost\$relFolder"
+    $outObj.TargetUsed = $uncFolder
+
     try {
-        $fi = Get-Item -LiteralPath $uncPath -ErrorAction Stop
-        $v = $fi.VersionInfo
-        $fileVer = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)"
-        if ($fileVer -eq "0.0.0.0" -and -not [string]::IsNullOrWhiteSpace($v.FileVersion)) {
-            $fileVer = $v.FileVersion.Trim()
-        }
-        $prodVer = if ($v.ProductVersion) { $v.ProductVersion.Trim() } else { "" }
-        $modDate = $fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm")
-        $sizeMB  = [math]::Round($fi.Length / 1MB, 2)
-
-        return [PSCustomObject]@{
-            CheckStatus    = "พบไฟล์"
-            FileVersion    = $fileVer
-            ProductVersion = $prodVer
-            FileModified   = $modDate
-            CheckedAt      = $checkedAt
-            TargetUsed     = $uncPath
-            Note           = "$sizeMB MB"
-        }
-    } catch {
-        $errMsg = $_.Exception.Message
-        $isAccessDenied = ($_.Exception -is [System.UnauthorizedAccessException]) -or
-                          ($errMsg -match "Access is denied|denied|logon|password|สิทธิ์|ปฏิเสธ")
-
-        if (-not $isAccessDenied) {
-            # เช็กซ้ำที่ระดับ Share Root (เช่น \\host\D$) เพื่อแยกให้ออกระหว่าง "ติดสิทธิ์" กับ "ไม่พบไฟล์จริง"
+        # ตรวจสอบสิทธิ์การเข้าถึงโฟลเดอร์หรือ Share Root ก่อน
+        $folderExists = $false
+        try {
+            $null = Get-Item -LiteralPath $uncFolder -ErrorAction Stop
+            $folderExists = $true
+        } catch {
+            $errMsg = $_.Exception.Message
+            if (($_.Exception -is [System.UnauthorizedAccessException]) -or ($errMsg -match "Access is denied|denied|logon|password|สิทธิ์|ปฏิเสธ")) {
+                $outObj.CheckStatus = "Access Denied"
+                $outObj.Note = "ไม่มีสิทธิ์เข้าถึง Share ($errMsg)"
+                return [PSCustomObject]$outObj
+            }
+            # ลองเช็กระดับ Share Root เช่น \\host\D$ เพื่อแยก Access Denied vs โฟลเดอร์ไม่มีอยู่จริง
             try {
                 $null = Get-Item -LiteralPath "\\$resolvedHost\$shareRoot" -ErrorAction Stop
-                # เข้าถึง D$ ได้ แสดงว่าไม่พบไฟล์จริงๆ
-                return [PSCustomObject]@{
-                    CheckStatus    = "ไม่พบไฟล์"
-                    FileVersion    = ""
-                    ProductVersion = ""
-                    FileModified   = ""
-                    CheckedAt      = $checkedAt
-                    TargetUsed     = $uncPath
-                    Note           = "เครื่องออนไลน์ แต่ไม่พบไฟล์ตามพาธ $relClean"
+                $outObj.CheckStatus = "ไม่พบไฟล์"
+                $outObj.Note = "ออนไลน์ แต่ไม่พบโฟลเดอร์ $relFolder"
+                foreach ($exe in $SelectedExes) {
+                    switch ($exe) {
+                        "CE_Pos.exe"   { $outObj.VerCePos   = "ไม่พบ" }
+                        "CE_Dms.exe"   { $outObj.VerCeDms   = "ไม่พบ" }
+                        "CE_Book.exe"  { $outObj.VerCeBook  = "ไม่พบ" }
+                        "CE_Reptr.exe" { $outObj.VerCeReptr = "ไม่พบ" }
+                        "CE_Lnch.exe"  { $outObj.VerCeLnch  = "ไม่พบ" }
+                    }
                 }
+                return [PSCustomObject]$outObj
             } catch {
                 $rootErr = $_.Exception.Message
                 if (($_.Exception -is [System.UnauthorizedAccessException]) -or ($rootErr -match "Access is denied|denied|logon|password|สิทธิ์|ปฏิเสธ")) {
-                    $isAccessDenied = $true
-                    $errMsg = $rootErr
+                    $outObj.CheckStatus = "Access Denied"
+                    $outObj.Note = "ไม่มีสิทธิ์เข้าถึง Share ($rootErr)"
                 } else {
-                    return [PSCustomObject]@{
-                        CheckStatus    = "ไม่พบไฟล์"
-                        FileVersion    = ""
-                        ProductVersion = ""
-                        FileModified   = ""
-                        CheckedAt      = $checkedAt
-                        TargetUsed     = $uncPath
-                        Note           = $rootErr
-                    }
+                    $outObj.CheckStatus = "ไม่พบไฟล์"
+                    $outObj.Note = $rootErr
                 }
+                return [PSCustomObject]$outObj
             }
         }
 
-        if ($isAccessDenied) {
-            return [PSCustomObject]@{
-                CheckStatus    = "Access Denied"
-                FileVersion    = ""
-                ProductVersion = ""
-                FileModified   = ""
-                CheckedAt      = $checkedAt
-                TargetUsed     = $uncPath
-                Note           = "ไม่มีสิทธิ์เข้าถึง Share ($errMsg)"
+        # 3. ไล่ดึง FileVersion 4 หลักของแต่ละไฟล์ที่เลือก
+        $foundCount = 0
+        $totalWanted = $SelectedExes.Count
+
+        foreach ($exe in $SelectedExes) {
+            $filePath = Join-Path $uncFolder $exe
+            $verResult = "ไม่พบ"
+            try {
+                $fi = Get-Item -LiteralPath $filePath -ErrorAction Stop
+                $v = $fi.VersionInfo
+                $ver4 = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)"
+                if ($ver4 -eq "0.0.0.0" -and -not [string]::IsNullOrWhiteSpace($v.FileVersion)) {
+                    $ver4 = $v.FileVersion.Trim()
+                }
+                $verResult = $ver4
+                $foundCount++
+            } catch {
+                $verResult = "ไม่พบ"
+            }
+
+            switch ($exe) {
+                "CE_Pos.exe"   { $outObj.VerCePos   = $verResult }
+                "CE_Dms.exe"   { $outObj.VerCeDms   = $verResult }
+                "CE_Book.exe"  { $outObj.VerCeBook  = $verResult }
+                "CE_Reptr.exe" { $outObj.VerCeReptr = $verResult }
+                "CE_Lnch.exe"  { $outObj.VerCeLnch  = $verResult }
             }
         }
 
-        return [PSCustomObject]@{
-            CheckStatus    = "ผิดพลาด"
-            FileVersion    = ""
-            ProductVersion = ""
-            FileModified   = ""
-            CheckedAt      = $checkedAt
-            TargetUsed     = $uncPath
-            Note           = $errMsg
+        if ($foundCount -eq $totalWanted -and $totalWanted -gt 0) {
+            $outObj.CheckStatus = "พบครบ"
+            $outObj.Note = "พบครบ $foundCount/$totalWanted ไฟล์ ($resolvedHost)"
+        } elseif ($foundCount -gt 0) {
+            $outObj.CheckStatus = "พบบางส่วน"
+            $outObj.Note = "พบ $foundCount/$totalWanted ไฟล์ ($resolvedHost)"
+        } else {
+            $outObj.CheckStatus = "ไม่พบไฟล์"
+            $outObj.Note = "พบโฟลเดอร์ แต่ไม่พบไฟล์ที่เลือกทั้ง $totalWanted ไฟล์"
         }
+
+        return [PSCustomObject]$outObj
     } finally {
         if ($didNetUse) {
             try { $null = & net use "\\$resolvedHost\IPC$" /delete /y 2>&1 } catch {}
@@ -1148,13 +1227,15 @@ $script:ScanTimer.Add_Tick({
             try {
                 $out = $job.PS.EndInvoke($job.Async) | Select-Object -First 1
                 if ($out) {
-                    $job.Item.CheckStatus    = $out.CheckStatus
-                    $job.Item.FileVersion    = $out.FileVersion
-                    $job.Item.ProductVersion = $out.ProductVersion
-                    $job.Item.FileModified   = $out.FileModified
-                    $job.Item.CheckedAt      = $out.CheckedAt
-                    $job.Item.TargetUsed     = $out.TargetUsed
-                    $job.Item.Note           = $out.Note
+                    $job.Item.CheckStatus = $out.CheckStatus
+                    $job.Item.VerCePos    = $out.VerCePos
+                    $job.Item.VerCeDms    = $out.VerCeDms
+                    $job.Item.VerCeBook   = $out.VerCeBook
+                    $job.Item.VerCeReptr  = $out.VerCeReptr
+                    $job.Item.VerCeLnch   = $out.VerCeLnch
+                    $job.Item.CheckedAt   = $out.CheckedAt
+                    $job.Item.TargetUsed  = $out.TargetUsed
+                    $job.Item.Note        = $out.Note
                 } else {
                     $job.Item.CheckStatus = "ผิดพลาด"
                     $job.Item.Note = "ไม่ได้รับข้อมูลตอบกลับ"
@@ -1229,9 +1310,15 @@ function Start-ScanTargets {
         return
     }
 
-    $relPath = $txtFilePath.Text.Trim()
-    if ([string]::IsNullOrWhiteSpace($relPath)) {
-        [System.Windows.MessageBox]::Show("กรุณาระบุพาธไฟล์ปลายทาง เช่น D$\CENTAMAN\CE_Pos.exe", "ข้อมูลไม่ครบ", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
+    $selectedExes = @(Get-SelectedExecutables)
+    if ($selectedExes.Count -eq 0) {
+        [System.Windows.MessageBox]::Show("กรุณาติ๊กเลือกอย่างน้อย 1 ไฟล์โปรแกรมที่ต้องการตรวจสอบครับ", "ยังไม่ได้เลือกไฟล์", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
+        return
+    }
+
+    $relFolder = $txtFolderPath.Text.Trim()
+    if ([string]::IsNullOrWhiteSpace($relFolder)) {
+        [System.Windows.MessageBox]::Show('กรุณาระบุโฟลเดอร์ปลายทาง เช่น D$\CENTAMAN', "ข้อมูลไม่ครบ", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
         return
     }
 
@@ -1247,25 +1334,28 @@ function Start-ScanTargets {
     $btnStopScan.IsEnabled  = $true
     $progBar.IsIndeterminate = $false
     $progBar.Value          = 0
-    $lblStatus.Text         = "กำลังเริ่มตรวจสอบ $($Targets.Count) เครื่องพร้อมกัน ($($script:MaxThreads) เธรด)..."
+    $lblStatus.Text         = "กำลังเริ่มตรวจสอบ $($Targets.Count) เครื่อง ($($selectedExes.Count) ไฟล์/เครื่อง, $($script:MaxThreads) เธรด)..."
 
     $script:RunspacePool = [runspacefactory]::CreateRunspacePool(1, $script:MaxThreads)
     $script:RunspacePool.Open()
 
     $jobs = New-Object System.Collections.Generic.List[object]
     foreach ($item in $Targets) {
-        $item.CheckStatus    = "กำลังสแกน..."
-        $item.FileVersion    = ""
-        $item.ProductVersion = ""
-        $item.FileModified   = ""
-        $item.Note           = ""
+        $item.CheckStatus = "กำลังสแกน..."
+        $item.VerCePos    = ""
+        $item.VerCeDms    = ""
+        $item.VerCeBook   = ""
+        $item.VerCeReptr  = ""
+        $item.VerCeLnch   = ""
+        $item.Note        = ""
 
         $ps = [powershell]::Create()
         $ps.RunspacePool = $script:RunspacePool
         [void]$ps.AddScript($script:ScanWorkerBlock)
         [void]$ps.AddArgument($item.ComputerName)
         [void]$ps.AddArgument($item.IPAddress)
-        [void]$ps.AddArgument($relPath)
+        [void]$ps.AddArgument($relFolder)
+        [void]$ps.AddArgument($selectedExes)
         [void]$ps.AddArgument($useCreds)
         [void]$ps.AddArgument($credUser)
         [void]$ps.AddArgument($credPass)
@@ -1306,8 +1396,8 @@ function Show-AddManualDialog {
 '@
     $dlg = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $dlgXaml))
     $dlg.Owner = $window
-    $txtList = $dlg.FindName("TxtManualList")
-    $btnOk   = $dlg.FindName("BtnOk")
+    $txtList   = $dlg.FindName("TxtManualList")
+    $btnOk     = $dlg.FindName("BtnOk")
     $btnCancel = $dlg.FindName("BtnCancel")
 
     $btnOk.Add_Click({ $dlg.DialogResult = $true; $dlg.Close() })
@@ -1320,7 +1410,7 @@ function Show-AddManualDialog {
             $exists = $script:AllItems | Where-Object { $_.ComputerName -eq $line -or $_.IPAddress -eq $line }
             if ($exists) { continue }
 
-            $item = New-Object DeviceCheckItem
+            $item = New-Object DeviceCheckItemV2
             $item.IsSelected = $true
             $item.Category = "Manual"
             if ($line -match '^\d{1,3}(\.\d{1,3}){3}$') {
@@ -1351,7 +1441,6 @@ function Show-AddManualDialog {
 # EXPORT HELPERS
 # =====================================================================
 function Get-ItemsForExport {
-    # ดึงรายการที่แสดงอยู่ตามตัวกรอง หรือเลือกเฉพาะที่ติ๊ก
     $visible = @($script:CollectionView)
     $selectedVisible = @($visible | Where-Object { $_.IsSelected })
     if ($selectedVisible.Count -gt 0 -and $selectedVisible.Count -lt $visible.Count) {
@@ -1377,6 +1466,11 @@ $btnAddManual.Add_Click({ Show-AddManualDialog })
 $cmbCategory.Add_SelectionChanged({ Apply-Filter })
 $cmbCheckStatus.Add_SelectionChanged({ Apply-Filter })
 $txtSearch.Add_TextChanged({ Apply-Filter })
+
+@($chkExePos, $chkExeDms, $chkExeBook, $chkExeReptr, $chkExeLnch) | ForEach-Object {
+    $_.Add_Checked({ Update-ColumnVisibility })
+    $_.Add_Unchecked({ Update-ColumnVisibility })
+}
 
 $chkUseCreds.Add_Checked({ $panelCreds.Visibility = "Visible" })
 $chkUseCreds.Add_Unchecked({ $panelCreds.Visibility = "Collapsed" })
@@ -1404,10 +1498,10 @@ $btnExportXlsx.Add_Click({
 
     $sfd = New-Object System.Windows.Forms.SaveFileDialog
     $sfd.Filter = "Excel Workbook (*.xlsx)|*.xlsx"
-    $sfd.FileName = "CE_Pos_Versions_$((Get-Date).ToString('yyyy-MM-dd_HHmm')).xlsx"
+    $sfd.FileName = "CENTAMAN_Versions_$((Get-Date).ToString('yyyy-MM-dd_HHmm')).xlsx"
     if ($sfd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         try {
-            Export-ItemsToXlsx -Items $exportList -FilePath $sfd.FileName -TargetRelativePath $txtFilePath.Text.Trim()
+            Export-ItemsToXlsx -Items $exportList -FilePath $sfd.FileName -TargetFolder $txtFolderPath.Text.Trim()
             $lblStatus.Text = "Export Excel สำเร็จ: $($sfd.FileName) ($($exportList.Count) รายการ)"
             $open = [System.Windows.MessageBox]::Show(
                 "บันทึกไฟล์ Excel เรียบร้อยแล้ว!`n$($sfd.FileName)`n`nต้องการเปิดไฟล์นี้ทันทีหรือไม่?",
@@ -1430,10 +1524,16 @@ $btnExportCsv.Add_Click({
 
     $sfd = New-Object System.Windows.Forms.SaveFileDialog
     $sfd.Filter = "CSV UTF-8 (*.csv)|*.csv"
-    $sfd.FileName = "CE_Pos_Versions_$((Get-Date).ToString('yyyy-MM-dd_HHmm')).csv"
+    $sfd.FileName = "CENTAMAN_Versions_$((Get-Date).ToString('yyyy-MM-dd_HHmm')).csv"
     if ($sfd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         try {
-            $rows = $exportList | Select-Object Category, ComputerName, IPAddress, SerialNumber, Location, CheckStatus, FileVersion, ProductVersion, FileModified, CheckedAt, Note
+            $rows = $exportList | Select-Object Category, ComputerName, IPAddress, SerialNumber, Location, CheckStatus,
+                @{N="CE_Pos.exe";E={$_.VerCePos}},
+                @{N="CE_Dms.exe";E={$_.VerCeDms}},
+                @{N="CE_Book.exe";E={$_.VerCeBook}},
+                @{N="CE_Reptr.exe";E={$_.VerCeReptr}},
+                @{N="CE_Lnch.exe";E={$_.VerCeLnch}},
+                CheckedAt, Note
             $csvLines = $rows | ConvertTo-Csv -NoTypeInformation
             [System.IO.File]::WriteAllLines($sfd.FileName, $csvLines, (New-Object System.Text.UTF8Encoding($true)))
             $lblStatus.Text = "Export CSV สำเร็จ: $($sfd.FileName)"
@@ -1446,7 +1546,7 @@ $btnExportCsv.Add_Click({
 
 # Context Menu Actions
 $ctxScanSelectedRow.Add_Click({
-    $sel = @($gridDevices.SelectedItems | ForEach-Object { [DeviceCheckItem]$_ })
+    $sel = @($gridDevices.SelectedItems | ForEach-Object { [DeviceCheckItemV2]$_ })
     if ($sel.Count -gt 0) { Start-ScanTargets -Targets $sel }
 })
 
@@ -1455,16 +1555,19 @@ $ctxOpenFolder.Add_Click({
     if ($null -eq $sel) { return }
     $hostTarget = if ($sel.ComputerName) { $sel.ComputerName } else { $sel.IPAddress }
     if (-not $hostTarget) { return }
-    $relFolder = Split-Path ($txtFilePath.Text.Trim().TrimStart('\')) -Parent
+    $relFolder = $txtFolderPath.Text.Trim().Trim('\')
     $uncFolder = "\\$hostTarget\$relFolder"
     try { Start-Process "explorer.exe" $uncFolder } catch {}
 })
 
 $ctxCopyVersion.Add_Click({
-    $sel = @($gridDevices.SelectedItems | ForEach-Object { "$($_.ComputerName)`t$($_.FileVersion)`t$($_.CheckStatus)" })
-    if ($sel.Count -gt 0) {
-        [System.Windows.Clipboard]::SetText(($sel -join "`r`n"))
-        $lblStatus.Text = "คัดลอกข้อมูล $($sel.Count) รายการลงคลิปบอร์ดแล้ว"
+    $header = "ComputerName`tCE_Pos.exe`tCE_Dms.exe`tCE_Book.exe`tCE_Reptr.exe`tCE_Lnch.exe`tStatus"
+    $lines = @($header) + @($gridDevices.SelectedItems | ForEach-Object {
+        "$($_.ComputerName)`t$($_.VerCePos)`t$($_.VerCeDms)`t$($_.VerCeBook)`t$($_.VerCeReptr)`t$($_.VerCeLnch)`t$($_.CheckStatus)"
+    })
+    if ($lines.Count -gt 1) {
+        [System.Windows.Clipboard]::SetText(($lines -join "`r`n"))
+        $lblStatus.Text = "คัดลอกข้อมูล $($lines.Count - 1) รายการลงคลิปบอร์ดแล้ว (วางลง Excel ได้ทันที)"
     }
 })
 
