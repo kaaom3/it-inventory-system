@@ -92,6 +92,39 @@ if (-not ([System.Management.Automation.PSTypeName]'DeviceCheckItemV2').Type) {
     Add-Type -TypeDefinition $csharpModel -Language CSharp
 }
 
+$csharpDeployModel = @"
+using System;
+using System.ComponentModel;
+
+public class DeploySourceFile : INotifyPropertyChanged
+{
+    private bool _isSelected = true;
+    private string _fileName = "";
+    private string _fileVersion = "";
+    private string _fileSizeMB = "";
+    private string _modifiedDate = "";
+    private string _fullPath = "";
+
+    public event PropertyChangedEventHandler PropertyChanged;
+    protected void OnPropertyChanged(string name)
+    {
+        var handler = PropertyChanged;
+        if (handler != null) handler(this, new PropertyChangedEventArgs(name));
+    }
+
+    public bool IsSelected { get { return _isSelected; } set { if (_isSelected != value) { _isSelected = value; OnPropertyChanged("IsSelected"); } } }
+    public string FileName { get { return _fileName; } set { _fileName = value ?? ""; OnPropertyChanged("FileName"); } }
+    public string FileVersion { get { return _fileVersion; } set { _fileVersion = value ?? ""; OnPropertyChanged("FileVersion"); } }
+    public string FileSizeMB { get { return _fileSizeMB; } set { _fileSizeMB = value ?? ""; OnPropertyChanged("FileSizeMB"); } }
+    public string ModifiedDate { get { return _modifiedDate; } set { _modifiedDate = value ?? ""; OnPropertyChanged("ModifiedDate"); } }
+    public string FullPath { get { return _fullPath; } set { _fullPath = value ?? ""; OnPropertyChanged("FullPath"); } }
+}
+"@
+
+if (-not ([System.Management.Automation.PSTypeName]'DeploySourceFile').Type) {
+    Add-Type -TypeDefinition $csharpDeployModel -Language CSharp
+}
+
 # =====================================================================
 # NATIVE OPENXML .XLSX EXPORTER (ไม่ต้องติดตั้ง Microsoft Excel)
 # =====================================================================
@@ -183,8 +216,11 @@ function Export-ItemsToXlsx {
     # Counters สำหรับ Sheet 2 Summary
     $rowNum = 1
     $statusCounts = @{
+        "อัปเดตสำเร็จ" = 0
+        "เวอร์ชันล่าสุดแล้ว" = 0
         "พบครบ" = 0
         "พบบางส่วน" = 0
+        "ติดใช้งาน" = 0
         "ไม่พบไฟล์" = 0
         "ออฟไลน์" = 0
         "Access Denied" = 0
@@ -223,9 +259,9 @@ function Export-ItemsToXlsx {
         }
 
         $statusStyle = 5
-        if ($st -eq "พบครบ") { $statusStyle = 2 }
+        if ($st -in @("พบครบ", "อัปเดตสำเร็จ", "เวอร์ชันล่าสุดแล้ว")) { $statusStyle = 2 }
         elseif ($st -eq "พบบางส่วน") { $statusStyle = 9 }
-        elseif ($st -eq "ไม่พบไฟล์") { $statusStyle = 3 }
+        elseif ($st -in @("ไม่พบไฟล์", "ติดใช้งาน")) { $statusStyle = 3 }
         elseif ($st -in @("ออฟไลน์", "Access Denied", "ผิดพลาด")) { $statusStyle = 4 }
 
         $vals = @(
@@ -290,15 +326,15 @@ function Export-ItemsToXlsx {
 
     # ตารางที่ 1: สรุปสถานะรวม
     [void]$sbSheet2.Append("<row r=`"$r2`" ht=`"24`" customHeight=`"1`"><c r=`"A$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'สรุปสถานะการตรวจสอบ')</t></is></c><c r=`"B$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'จำนวน (เครื่อง)')</t></is></c><c r=`"C$r2`" t=`"inlineStr`" s=`"7`"><is><t>$(Escape-XmlText 'สัดส่วน (%)')</t></is></c></row>")
-    foreach ($stKey in @("พบครบ", "พบบางส่วน", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "ผิดพลาด", "รอตรวจสอบ")) {
+    foreach ($stKey in @("อัปเดตสำเร็จ", "เวอร์ชันล่าสุดแล้ว", "พบครบ", "พบบางส่วน", "ติดใช้งาน", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "ผิดพลาด", "รอตรวจสอบ")) {
         $cnt = $statusCounts[$stKey]
-        if ($cnt -eq 0 -and $stKey -in @("ผิดพลาด", "รอตรวจสอบ")) { continue }
+        if ($cnt -eq 0 -and $stKey -in @("อัปเดตสำเร็จ", "เวอร์ชันล่าสุดแล้ว", "ติดใช้งาน", "ผิดพลาด", "รอตรวจสอบ")) { continue }
         $r2++
         $pct = if ($Items.Count -gt 0) { [math]::Round(($cnt / $Items.Count) * 100, 1) } else { 0 }
         $stStyle = 5
-        if ($stKey -eq "พบครบ") { $stStyle = 2 }
+        if ($stKey -in @("พบครบ", "อัปเดตสำเร็จ", "เวอร์ชันล่าสุดแล้ว")) { $stStyle = 2 }
         elseif ($stKey -eq "พบบางส่วน") { $stStyle = 9 }
-        elseif ($stKey -eq "ไม่พบไฟล์") { $stStyle = 3 }
+        elseif ($stKey -in @("ไม่พบไฟล์", "ติดใช้งาน")) { $stStyle = 3 }
         elseif ($stKey -in @("ออฟไลน์", "Access Denied", "ผิดพลาด")) { $stStyle = 4 }
         [void]$sbSheet2.Append("<row r=`"$r2`"><c r=`"A$r2`" t=`"inlineStr`" s=`"$stStyle`"><is><t>$(Escape-XmlText $stKey)</t></is></c><c r=`"B$r2`" s=`"8`"><v>$cnt</v></c><c r=`"C$r2`" t=`"inlineStr`" s=`"8`"><is><t>$pct%</t></is></c></row>")
     }
@@ -648,8 +684,11 @@ function Export-ItemsToXlsx {
                     </StackPanel>
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal">
-                        <Button x:Name="BtnStartScan" Content="▶ เริ่มตรวจสอบเวอร์ชัน" Style="{StaticResource ModernButton}"
-                                Background="#059669" Foreground="White" Margin="0,0,6,0" Padding="16,8"/>
+                        <Button x:Name="BtnStartScan" Content="▶ ตรวจสอบเวอร์ชัน" Style="{StaticResource ModernButton}"
+                                Background="#059669" Foreground="White" Margin="0,0,6,0" Padding="14,8"/>
+                        <Button x:Name="BtnDeployUpdate" Content="🚀 อัปเดตไฟล์ .exe" Style="{StaticResource ModernButton}"
+                                Background="#4F46E5" Foreground="White" Margin="0,0,6,0" Padding="14,8"
+                                ToolTip="ส่งไฟล์ .exe เวอร์ชันใหม่จากเครื่อง IT ไปอัปเดตให้เครื่องที่ติ๊กเลือกทั้งหมดพร้อมกัน"/>
                         <Button x:Name="BtnStopScan" Content="⏹ หยุด" Style="{StaticResource ModernButton}"
                                 Background="#DC2626" Foreground="White" Margin="0,0,10,0" IsEnabled="False"/>
                         <Button x:Name="BtnExportXlsx" Content="📊 Export Excel (.xlsx)" Style="{StaticResource ModernButton}"
@@ -714,6 +753,7 @@ function Export-ItemsToXlsx {
                 <DataGrid.ContextMenu>
                     <ContextMenu>
                         <MenuItem x:Name="CtxScanSelectedRow" Header="▶ สแกนเฉพาะแถวที่ไฮไลต์นี้"/>
+                        <MenuItem x:Name="CtxDeploySelectedRow" Header="🚀 อัปเดตไฟล์ .exe เฉพาะแถวที่ไฮไลต์นี้"/>
                         <MenuItem x:Name="CtxOpenFolder" Header="📂 เปิดโฟลเดอร์ CENTAMAN ของเครื่องนี้"/>
                         <Separator/>
                         <MenuItem x:Name="CtxCopyVersion" Header="📋 คัดลอกชื่อเครื่องและเวอร์ชันทั้ง 5 ตัว"/>
@@ -759,7 +799,7 @@ function Export-ItemsToXlsx {
                             </Style>
                         </DataGridTextColumn.ElementStyle>
                     </DataGridTextColumn>
-                    <DataGridTextColumn Header="สถานะ" Binding="{Binding CheckStatus}" Width="96" IsReadOnly="True">
+                    <DataGridTextColumn Header="สถานะ" Binding="{Binding CheckStatus}" Width="112" IsReadOnly="True">
                         <DataGridTextColumn.ElementStyle>
                             <Style TargetType="TextBlock">
                                 <Setter Property="FontWeight" Value="Bold"/>
@@ -770,8 +810,17 @@ function Export-ItemsToXlsx {
                                     <Trigger Property="Text" Value="พบครบ">
                                         <Setter Property="Foreground" Value="#15803D"/>
                                     </Trigger>
+                                    <Trigger Property="Text" Value="อัปเดตสำเร็จ">
+                                        <Setter Property="Foreground" Value="#059669"/>
+                                    </Trigger>
+                                    <Trigger Property="Text" Value="เวอร์ชันล่าสุดแล้ว">
+                                        <Setter Property="Foreground" Value="#0F766E"/>
+                                    </Trigger>
                                     <Trigger Property="Text" Value="พบบางส่วน">
                                         <Setter Property="Foreground" Value="#0284C7"/>
+                                    </Trigger>
+                                    <Trigger Property="Text" Value="ติดใช้งาน">
+                                        <Setter Property="Foreground" Value="#EA580C"/>
                                     </Trigger>
                                     <Trigger Property="Text" Value="ไม่พบไฟล์">
                                         <Setter Property="Foreground" Value="#D97706"/>
@@ -787,6 +836,9 @@ function Export-ItemsToXlsx {
                                     </Trigger>
                                     <Trigger Property="Text" Value="กำลังสแกน...">
                                         <Setter Property="Foreground" Value="#2563EB"/>
+                                    </Trigger>
+                                    <Trigger Property="Text" Value="กำลังอัปเดต...">
+                                        <Setter Property="Foreground" Value="#4F46E5"/>
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
@@ -858,6 +910,7 @@ $panelCreds      = $window.FindName("PanelCreds")
 $txtCredUser     = $window.FindName("TxtCredUser")
 $txtCredPass     = $window.FindName("TxtCredPass")
 $btnStartScan    = $window.FindName("BtnStartScan")
+$btnDeployUpdate = $window.FindName("BtnDeployUpdate")
 $btnStopScan     = $window.FindName("BtnStopScan")
 $btnExportXlsx   = $window.FindName("BtnExportXlsx")
 $btnExportCsv    = $window.FindName("BtnExportCsv")
@@ -878,8 +931,9 @@ $colCeBook  = $window.FindName("ColCeBook")
 $colCeReptr = $window.FindName("ColCeReptr")
 $colCeLnch  = $window.FindName("ColCeLnch")
 
-$ctxScanSelectedRow = $window.FindName("CtxScanSelectedRow")
-$ctxOpenFolder      = $window.FindName("CtxOpenFolder")
+$ctxScanSelectedRow   = $window.FindName("CtxScanSelectedRow")
+$ctxDeploySelectedRow = $window.FindName("CtxDeploySelectedRow")
+$ctxOpenFolder        = $window.FindName("CtxOpenFolder")
 $ctxCopyVersion     = $window.FindName("CtxCopyVersion")
 $ctxCheckSelected   = $window.FindName("CtxCheckSelected")
 $ctxUncheckSelected = $window.FindName("CtxUncheckSelected")
@@ -890,12 +944,14 @@ $gridDevices.ItemsSource = $script:AllItems
 $script:CollectionView = [System.Windows.Data.CollectionViewSource]::GetDefaultView($script:AllItems)
 
 # Initialize dropdowns & multi-category state
-@("ทั้งหมด", "พบครบ", "พบบางส่วน", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "รอตรวจสอบ") | ForEach-Object { [void]$cmbCheckStatus.Items.Add($_) }
+@("ทั้งหมด", "อัปเดตสำเร็จ", "เวอร์ชันล่าสุดแล้ว", "พบครบ", "พบบางส่วน", "ติดใช้งาน", "ไม่พบไฟล์", "ออฟไลน์", "Access Denied", "รอตรวจสอบ") | ForEach-Object { [void]$cmbCheckStatus.Items.Add($_) }
 $cmbCheckStatus.SelectedIndex = 0
 $script:SelectedCategories  = New-Object 'System.Collections.Generic.HashSet[string]'
 $script:CategoryCheckboxes  = [ordered]@{}
 $script:CategoryInitialized = $false
 $script:SuppressCatEvent    = $false
+$script:LastDeploySourceDir = ""
+$script:CurrentJobMode      = "scan"
 
 # Scanning state
 $script:IsScanning = $false
@@ -943,12 +999,15 @@ function Update-Stats {
     foreach ($it in $visibleItems) {
         if ($it.IsSelected) { $selected++ }
         switch ($it.CheckStatus) {
-            "พบครบ"      { $foundAll++ }
-            "พบบางส่วน"   { $partial++ }
-            "ไม่พบไฟล์"    { $notFound++ }
-            "ออฟไลน์"     { $offline++ }
-            "Access Denied" { $offline++ }
-            "ผิดพลาด"     { $offline++ }
+            "พบครบ"            { $foundAll++ }
+            "อัปเดตสำเร็จ"       { $foundAll++ }
+            "เวอร์ชันล่าสุดแล้ว"  { $foundAll++ }
+            "พบบางส่วน"         { $partial++ }
+            "ติดใช้งาน"          { $notFound++ }
+            "ไม่พบไฟล์"          { $notFound++ }
+            "ออฟไลน์"           { $offline++ }
+            "Access Denied"     { $offline++ }
+            "ผิดพลาด"           { $offline++ }
         }
         if ($it.VerCePos -and $it.VerCePos -ne "ไม่พบ" -and $it.VerCePos -ne "-") {
             if ($posVerMap.ContainsKey($it.VerCePos)) { $posVerMap[$it.VerCePos]++ } else { $posVerMap[$it.VerCePos] = 1 }
@@ -1399,7 +1458,8 @@ $script:ScanTimer.Add_Tick({
     if ($changedAny) {
         $pct = if ($script:TotalScanCount -gt 0) { [math]::Round(($script:DoneScanCount / $script:TotalScanCount) * 100) } else { 100 }
         $progBar.Value = $pct
-        $lblStatus.Text = "กำลังตรวจสอบเวอร์ชัน... ($($script:DoneScanCount) / $($script:TotalScanCount) เครื่อง)"
+        $actionLabel = if ($script:CurrentJobMode -eq "deploy") { "กำลังอัปเดตไฟล์ .exe" } else { "กำลังตรวจสอบเวอร์ชัน" }
+        $lblStatus.Text = "$actionLabel... ($($script:DoneScanCount) / $($script:TotalScanCount) เครื่อง)"
         Update-Stats
     }
 
@@ -1416,9 +1476,9 @@ function Stop-Scan {
     if (-not $Completed) {
         foreach ($job in $script:ActiveJobs) {
             try { $job.PS.Stop(); $job.PS.Dispose() } catch {}
-            if ($job.Item.CheckStatus -eq "กำลังสแกน...") {
+            if ($job.Item.CheckStatus -in @("กำลังสแกน...", "กำลังอัปเดต...")) {
                 $job.Item.CheckStatus = "รอตรวจสอบ"
-                $job.Item.Note = "ยกเลิกการสแกน"
+                $job.Item.Note = if ($script:CurrentJobMode -eq "deploy") { "ยกเลิกการอัปเดต" } else { "ยกเลิกการสแกน" }
             }
         }
         $script:ActiveJobs = @()
@@ -1430,6 +1490,7 @@ function Stop-Scan {
     }
 
     $btnStartScan.IsEnabled    = $true
+    $btnDeployUpdate.IsEnabled = $true
     $btnRefreshCloud.IsEnabled = $true
     $btnStopScan.IsEnabled     = $false
     $progBar.Value             = if ($Completed) { 100 } else { 0 }
@@ -1438,9 +1499,14 @@ function Stop-Scan {
     $script:CollectionView.Refresh()
 
     if ($Completed) {
-        $lblStatus.Text = "ตรวจสอบเสร็จสิ้นทั้งหมด $($script:TotalScanCount) เครื่อง — สามารถกด 'Export Excel (.xlsx)' ได้ทันที"
+        if ($script:CurrentJobMode -eq "deploy") {
+            $lblStatus.Text = "อัปเดตไฟล์ .exe เสร็จสิ้นทั้งหมด $($script:TotalScanCount) เครื่อง — ตรวจสอบผลลัพธ์และกด 'Export Excel (.xlsx)' ได้ทันที"
+        } else {
+            $lblStatus.Text = "ตรวจสอบเสร็จสิ้นทั้งหมด $($script:TotalScanCount) เครื่อง — สามารถกด 'Export Excel (.xlsx)' ได้ทันที"
+        }
     } else {
-        $lblStatus.Text = "หยุดการสแกนแล้ว (ตรวจสอบไปแล้ว $($script:DoneScanCount) / $($script:TotalScanCount) เครื่อง)"
+        $doneLabel = if ($script:CurrentJobMode -eq "deploy") { "หยุดการอัปเดตแล้ว (ดำเนินการไปแล้ว" } else { "หยุดการสแกนแล้ว (ตรวจสอบไปแล้ว" }
+        $lblStatus.Text = "$doneLabel $($script:DoneScanCount) / $($script:TotalScanCount) เครื่อง)"
     }
 }
 
@@ -1469,15 +1535,17 @@ function Start-ScanTargets {
     $credUser = $txtCredUser.Text.Trim()
     $credPass = $txtCredPass.Password
 
-    $script:IsScanning      = $true
-    $script:TotalScanCount  = $Targets.Count
-    $script:DoneScanCount   = 0
-    $btnStartScan.IsEnabled = $false
+    $script:CurrentJobMode     = "scan"
+    $script:IsScanning         = $true
+    $script:TotalScanCount     = $Targets.Count
+    $script:DoneScanCount      = 0
+    $btnStartScan.IsEnabled    = $false
+    $btnDeployUpdate.IsEnabled = $false
     $btnRefreshCloud.IsEnabled = $false
-    $btnStopScan.IsEnabled  = $true
-    $progBar.IsIndeterminate = $false
-    $progBar.Value          = 0
-    $lblStatus.Text         = "กำลังเริ่มตรวจสอบ $($Targets.Count) เครื่อง ($($selectedExes.Count) ไฟล์/เครื่อง, $($script:MaxThreads) เธรด)..."
+    $btnStopScan.IsEnabled     = $true
+    $progBar.IsIndeterminate   = $false
+    $progBar.Value             = 0
+    $lblStatus.Text            = "กำลังเริ่มตรวจสอบ $($Targets.Count) เครื่อง ($($selectedExes.Count) ไฟล์/เครื่อง, $($script:MaxThreads) เธรด)..."
 
     $script:RunspacePool = [runspacefactory]::CreateRunspacePool(1, $script:MaxThreads)
     $script:RunspacePool.Open()
@@ -1509,6 +1577,634 @@ function Start-ScanTargets {
 
     $script:ActiveJobs = $jobs
     $script:ScanTimer.Start()
+}
+
+# =====================================================================
+# REMOTE .EXE DEPLOY ENGINE (Parallel Push + Backup + Auto Verify)
+# =====================================================================
+$script:DeployWorkerBlock = {
+    param(
+        $ComputerName,
+        $IPAddress,
+        $RelativeFolder,
+        $SourceFiles,
+        $VerifyExes,
+        $DoBackup,
+        $SkipSameVersion,
+        $OnlyExisting,
+        $ForceKill,
+        $BackupStamp,
+        $UseCreds,
+        $CredUser,
+        $CredPass
+    )
+
+    $checkedAt = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
+    $relFolder = $RelativeFolder.Trim().Trim('\')
+    $shareRoot = ($relFolder -split '\\')[0]
+
+    $outObj = [ordered]@{
+        CheckStatus = "ผิดพลาด"
+        VerCePos    = "-"
+        VerCeDms    = "-"
+        VerCeBook   = "-"
+        VerCeReptr  = "-"
+        VerCeLnch   = "-"
+        CheckedAt   = $checkedAt
+        TargetUsed  = ""
+        Note        = ""
+    }
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($ComputerName) -and $ComputerName -ne "N/A") { $candidates.Add($ComputerName.Trim()) }
+    if (-not [string]::IsNullOrWhiteSpace($IPAddress) -and $IPAddress -ne "N/A" -and -not $candidates.Contains($IPAddress.Trim())) { $candidates.Add($IPAddress.Trim()) }
+
+    if ($candidates.Count -eq 0) {
+        $outObj.Note = "ไม่มีทั้งชื่อเครื่องและ IP"
+        return [PSCustomObject]$outObj
+    }
+
+    # 1. ทดสอบ Ping หรือ TCP Port 445
+    $resolvedHost = $null
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    try {
+        foreach ($cand in $candidates) {
+            $online = $false
+            try {
+                $reply = $ping.Send($cand, 1000)
+                if ($reply.Status -eq [System.Net.NetworkInformation.IPStatus]::Success) { $online = $true }
+            } catch {}
+            if (-not $online) {
+                $tcp = New-Object System.Net.Sockets.TcpClient
+                try {
+                    $ar = $tcp.BeginConnect($cand, 445, $null, $null)
+                    if ($ar.AsyncWaitHandle.WaitOne(800, $false) -and $tcp.Connected) { $online = $true }
+                } catch {} finally { $tcp.Close() }
+            }
+            if ($online) { $resolvedHost = $cand; break }
+        }
+    } finally { $ping.Dispose() }
+
+    if (-not $resolvedHost) {
+        $outObj.CheckStatus = "ออฟไลน์"
+        $outObj.Note = "ไม่สามารถติดต่อเครื่องเพื่ออัปเดตได้"
+        return [PSCustomObject]$outObj
+    }
+
+    # 2. กรณีระบุ Credential เพิ่มเติม
+    $didNetUse = $false
+    if ($UseCreds -and -not [string]::IsNullOrWhiteSpace($CredUser)) {
+        try {
+            $null = & net use "\\$resolvedHost\IPC$" $CredPass "/user:$CredUser" 2>&1
+            if ($LASTEXITCODE -eq 0) { $didNetUse = $true }
+        } catch {}
+    }
+
+    $uncFolder = "\\$resolvedHost\$relFolder"
+    $outObj.TargetUsed = $uncFolder
+
+    try {
+        # ตรวจสอบสิทธิ์และโฟลเดอร์ปลายทาง
+        try {
+            $null = Get-Item -LiteralPath $uncFolder -ErrorAction Stop
+        } catch {
+            $errMsg = $_.Exception.Message
+            if (($_.Exception -is [System.UnauthorizedAccessException]) -or ($errMsg -match "Access is denied|denied|logon|password|สิทธิ์|ปฏิเสธ")) {
+                $outObj.CheckStatus = "Access Denied"
+                $outObj.Note = "ไม่มีสิทธิ์เข้าถึง Share ($errMsg)"
+                return [PSCustomObject]$outObj
+            }
+            try {
+                $null = Get-Item -LiteralPath "\\$resolvedHost\$shareRoot" -ErrorAction Stop
+                $outObj.CheckStatus = "ไม่พบไฟล์"
+                $outObj.Note = "ออนไลน์ แต่ไม่พบโฟลเดอร์ $relFolder"
+                return [PSCustomObject]$outObj
+            } catch {
+                $rootErr = $_.Exception.Message
+                if (($_.Exception -is [System.UnauthorizedAccessException]) -or ($rootErr -match "Access is denied|denied|logon|password|สิทธิ์|ปฏิเสธ")) {
+                    $outObj.CheckStatus = "Access Denied"
+                    $outObj.Note = "ไม่มีสิทธิ์เข้าถึง Share ($rootErr)"
+                } else {
+                    $outObj.CheckStatus = "ไม่พบไฟล์"
+                    $outObj.Note = $rootErr
+                }
+                return [PSCustomObject]$outObj
+            }
+        }
+
+        # 3. ดำเนินการสำรองและคัดลอกไฟล์ .exe ทีละไฟล์
+        $updatedFiles    = New-Object System.Collections.Generic.List[string]
+        $lockedFiles     = New-Object System.Collections.Generic.List[string]
+        $errorFiles      = New-Object System.Collections.Generic.List[string]
+        $skippedSame     = 0
+        $skippedNotExist = 0
+        $backupCreated   = $false
+        $backupDir       = Join-Path $uncFolder "Backup_$BackupStamp"
+
+        foreach ($src in $SourceFiles) {
+            $fileName = $src.FileName
+            $srcPath  = $src.FullPath
+            $srcVer   = $src.FileVersion
+            $destPath = Join-Path $uncFolder $fileName
+
+            $destExists = $false
+            $destVer    = ""
+            try {
+                $dfi = Get-Item -LiteralPath $destPath -ErrorAction Stop
+                $destExists = $true
+                $dv = $dfi.VersionInfo
+                $destVer = "$($dv.FileMajorPart).$($dv.FileMinorPart).$($dv.FileBuildPart).$($dv.FilePrivatePart)"
+                if ($destVer -eq "0.0.0.0" -and -not [string]::IsNullOrWhiteSpace($dv.FileVersion)) {
+                    $destVer = $dv.FileVersion.Trim()
+                }
+            } catch {
+                $destExists = $false
+            }
+
+            if (-not $destExists -and $OnlyExisting) {
+                $skippedNotExist++
+                continue
+            }
+
+            if ($destExists -and $SkipSameVersion -and -not [string]::IsNullOrWhiteSpace($srcVer) -and $destVer -eq $srcVer) {
+                $skippedSame++
+                continue
+            }
+
+            # บังคับปิดโปรแกรมปลายทางถ้าติ๊ก ForceKill
+            if ($ForceKill -and $destExists) {
+                try {
+                    if ($UseCreds -and -not [string]::IsNullOrWhiteSpace($CredUser)) {
+                        $null = & taskkill.exe /S $resolvedHost /U $CredUser /P $CredPass /IM $fileName /F 2>&1
+                    } else {
+                        $null = & taskkill.exe /S $resolvedHost /IM $fileName /F 2>&1
+                    }
+                    Start-Sleep -Milliseconds 600
+                } catch {}
+            }
+
+            # สำรองไฟล์เดิมก่อนทับ
+            if ($DoBackup -and $destExists) {
+                try {
+                    if (-not $backupCreated) {
+                        if (-not (Test-Path -LiteralPath $backupDir)) {
+                            $null = New-Item -ItemType Directory -Path $backupDir -Force -ErrorAction Stop
+                        }
+                        $backupCreated = $true
+                    }
+                    $bakTarget = Join-Path $backupDir $fileName
+                    [System.IO.File]::Copy($destPath, $bakTarget, $true)
+                } catch {
+                    $errorFiles.Add("${fileName}(Backup ล้มเหลว: $($_.Exception.Message))")
+                    continue
+                }
+            }
+
+            # คัดลอกไฟล์ .exe ใหม่ลงไปทับ
+            try {
+                [System.IO.File]::Copy($srcPath, $destPath, $true)
+                $updatedFiles.Add($fileName)
+            } catch [System.UnauthorizedAccessException] {
+                $errorFiles.Add("${fileName}(Access Denied)")
+            } catch [System.IO.IOException] {
+                $lockedFiles.Add($fileName)
+            } catch {
+                $errMsg = $_.Exception.Message
+                if ($errMsg -match "being used by another process|in use|locked|sharing violation") {
+                    $lockedFiles.Add($fileName)
+                } else {
+                    $errorFiles.Add("${fileName}($errMsg)")
+                }
+            }
+        }
+
+        # 4. อ่านเวอร์ชันยืนยันหลังอัปเดตทันที (Auto Verify)
+        foreach ($exe in $VerifyExes) {
+            $checkPath = Join-Path $uncFolder $exe
+            $verResult = "ไม่พบ"
+            try {
+                $fi = Get-Item -LiteralPath $checkPath -ErrorAction Stop
+                $v = $fi.VersionInfo
+                $ver4 = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)"
+                if ($ver4 -eq "0.0.0.0" -and -not [string]::IsNullOrWhiteSpace($v.FileVersion)) {
+                    $ver4 = $v.FileVersion.Trim()
+                }
+                $verResult = $ver4
+            } catch {
+                $verResult = "ไม่พบ"
+            }
+
+            switch ($exe) {
+                "CE_Pos.exe"   { $outObj.VerCePos   = $verResult }
+                "CE_Dms.exe"   { $outObj.VerCeDms   = $verResult }
+                "CE_Book.exe"  { $outObj.VerCeBook  = $verResult }
+                "CE_Reptr.exe" { $outObj.VerCeReptr = $verResult }
+                "CE_Lnch.exe"  { $outObj.VerCeLnch  = $verResult }
+            }
+        }
+
+        # 5. สรุปสถานะและหมายเหตุ
+        $noteParts = New-Object System.Collections.Generic.List[string]
+        if ($updatedFiles.Count -gt 0) { $noteParts.Add("อัปเดตแล้ว: $($updatedFiles -join ', ')") }
+        if ($lockedFiles.Count -gt 0)  { $noteParts.Add("กำลังเปิดใช้อยู่: $($lockedFiles -join ', ')") }
+        if ($errorFiles.Count -gt 0)   { $noteParts.Add("ผิดพลาด: $($errorFiles -join '; ')") }
+        if ($skippedSame -gt 0)        { $noteParts.Add("เวอร์ชันตรงอยู่แล้ว $skippedSame ไฟล์") }
+        if ($skippedNotExist -gt 0)    { $noteParts.Add("ข้ามไม่มีไฟล์เดิม $skippedNotExist ไฟล์") }
+        if ($backupCreated -and $updatedFiles.Count -gt 0) { $noteParts.Add("สำรองไว้ที่ Backup_$BackupStamp") }
+
+        if ($lockedFiles.Count -gt 0) {
+            $outObj.CheckStatus = "ติดใช้งาน"
+        } elseif ($errorFiles.Count -gt 0) {
+            $outObj.CheckStatus = "ผิดพลาด"
+        } elseif ($updatedFiles.Count -gt 0) {
+            $outObj.CheckStatus = "อัปเดตสำเร็จ"
+        } elseif ($skippedSame -gt 0) {
+            $outObj.CheckStatus = "เวอร์ชันล่าสุดแล้ว"
+        } else {
+            $outObj.CheckStatus = "ไม่พบไฟล์"
+        }
+
+        $outObj.Note = $noteParts -join " | "
+        return [PSCustomObject]$outObj
+    } finally {
+        if ($didNetUse) {
+            try { $null = & net use "\\$resolvedHost\IPC$" /delete /y 2>&1 } catch {}
+        }
+    }
+}
+
+function Start-DeployTargets {
+    param(
+        [array]$Targets,
+        [array]$SourceFiles,
+        [bool]$DoBackup,
+        [bool]$SkipSameVersion,
+        [bool]$OnlyExisting,
+        [bool]$ForceKill
+    )
+
+    if ($script:IsScanning) { return }
+    if ($null -eq $Targets -or $Targets.Count -eq 0) { return }
+    if ($null -eq $SourceFiles -or $SourceFiles.Count -eq 0) { return }
+
+    $relFolder = $txtFolderPath.Text.Trim()
+    if ([string]::IsNullOrWhiteSpace($relFolder)) {
+        [System.Windows.MessageBox]::Show('กรุณาระบุโฟลเดอร์ปลายทาง เช่น D$\CENTAMAN', "ข้อมูลไม่ครบ", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
+        return
+    }
+
+    $verifyExes = @(Get-SelectedExecutables)
+    if ($verifyExes.Count -eq 0) { $verifyExes = $script:TargetFiles }
+
+    $useCreds = [bool]$chkUseCreds.IsChecked
+    $credUser = $txtCredUser.Text.Trim()
+    $credPass = $txtCredPass.Password
+    $backupStamp = (Get-Date).ToString("yyyyMMdd_HHmm")
+
+    # แปลงเป็น plain hashtable array เพื่อส่งเข้า RunspacePool ได้ 100% ปลอดภัย
+    $plainSources = @()
+    foreach ($sf in $SourceFiles) {
+        $plainSources += @{
+            FileName    = [string]$sf.FileName
+            FullPath    = [string]$sf.FullPath
+            FileVersion = [string]$sf.FileVersion
+        }
+    }
+
+    $script:CurrentJobMode     = "deploy"
+    $script:IsScanning         = $true
+    $script:TotalScanCount     = $Targets.Count
+    $script:DoneScanCount      = 0
+    $btnStartScan.IsEnabled    = $false
+    $btnDeployUpdate.IsEnabled = $false
+    $btnRefreshCloud.IsEnabled = $false
+    $btnStopScan.IsEnabled     = $true
+    $progBar.IsIndeterminate   = $false
+    $progBar.Value             = 0
+    $lblStatus.Text            = "กำลังส่งไฟล์อัปเดต ($($plainSources.Count) ไฟล์) ไปยัง $($Targets.Count) เครื่องพร้อมกัน..."
+
+    $deployThreads = [math]::Min(8, $script:MaxThreads)
+    $script:RunspacePool = [runspacefactory]::CreateRunspacePool(1, $deployThreads)
+    $script:RunspacePool.Open()
+
+    $jobs = New-Object System.Collections.Generic.List[object]
+    foreach ($item in $Targets) {
+        $item.CheckStatus = "กำลังอัปเดต..."
+        $item.Note        = "กำลังส่งไฟล์ .exe..."
+
+        $ps = [powershell]::Create()
+        $ps.RunspacePool = $script:RunspacePool
+        [void]$ps.AddScript($script:DeployWorkerBlock)
+        [void]$ps.AddArgument($item.ComputerName)
+        [void]$ps.AddArgument($item.IPAddress)
+        [void]$ps.AddArgument($relFolder)
+        [void]$ps.AddArgument($plainSources)
+        [void]$ps.AddArgument($verifyExes)
+        [void]$ps.AddArgument($DoBackup)
+        [void]$ps.AddArgument($SkipSameVersion)
+        [void]$ps.AddArgument($OnlyExisting)
+        [void]$ps.AddArgument($ForceKill)
+        [void]$ps.AddArgument($backupStamp)
+        [void]$ps.AddArgument($useCreds)
+        [void]$ps.AddArgument($credUser)
+        [void]$ps.AddArgument($credPass)
+
+        $async = $ps.BeginInvoke()
+        $jobs.Add([PSCustomObject]@{ Item = $item; PS = $ps; Async = $async })
+    }
+
+    $script:ActiveJobs = $jobs
+    $script:ScanTimer.Start()
+}
+
+function Show-DeployUpdateDialog {
+    param([array]$Targets)
+
+    if ($script:IsScanning) { return }
+    if ($null -eq $Targets -or $Targets.Count -eq 0) {
+        [System.Windows.MessageBox]::Show("กรุณาติ๊กเลือกอย่างน้อย 1 เครื่องก่อนกดอัปเดตครับ", "ยังไม่ได้เลือกเครื่อง", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
+        return
+    }
+
+    [xml]$deployXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="🚀 อัปเดตไฟล์ .exe ไปยังเครื่องปลายทาง (Deploy Update)"
+        Height="590" Width="760" MinHeight="520" MinWidth="680"
+        WindowStartupLocation="CenterOwner" Background="#F1F5F9" FontFamily="Segoe UI, Tahoma">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#312E81" Padding="16,12">
+            <StackPanel>
+                <TextBlock x:Name="LblDeployTitle" Text="🚀 ส่งไฟล์อัปเดต (.exe) ไปยังเครื่องที่เลือก" Foreground="White" FontSize="16" FontWeight="Bold"/>
+                <TextBlock x:Name="LblDeploySub" Text="เลือกไฟล์ .exe เวอร์ชันใหม่จากเครื่อง IT เพื่อกระจายลงโฟลเดอร์ปลายทางพร้อมสำรองไฟล์เดิมอัตโนมัติ"
+                           Foreground="#C7D2FE" FontSize="11.5" Margin="0,2,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Source File Picker & Grid -->
+        <Border Grid.Row="1" Background="White" Margin="14,12,14,0" Padding="12" CornerRadius="10" BorderBrush="#E2E8F0" BorderThickness="1">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0" Margin="0,0,0,10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="1. เลือกไฟล์ .exe เวอร์ชันใหม่จากเครื่อง IT:" FontWeight="Bold" Foreground="#1E293B" VerticalAlignment="Center" FontSize="13"/>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button x:Name="BtnPickFolder" Content="📂 เลือกจากโฟลเดอร์..." Padding="10,6" Margin="0,0,6,0" Background="#EEF2FF" Foreground="#3730A3" BorderBrush="#C7D2FE" BorderThickness="1" FontWeight="SemiBold" Cursor="Hand"/>
+                        <Button x:Name="BtnPickFiles" Content="📄 เลือกไฟล์ .exe..." Padding="10,6" Margin="0,0,6,0" Background="#2563EB" Foreground="White" BorderThickness="0" FontWeight="SemiBold" Cursor="Hand"/>
+                        <Button x:Name="BtnClearFiles" Content="ล้างรายการ" Padding="10,6" Background="White" Foreground="#64748B" BorderBrush="#CBD5E1" BorderThickness="1" Cursor="Hand"/>
+                    </StackPanel>
+                </Grid>
+
+                <DataGrid Grid.Row="1" x:Name="GridSourceFiles" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                          HeadersVisibility="Column" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#F1F5F9"
+                          RowHeight="30" ColumnHeaderHeight="32" Background="White" BorderBrush="#E2E8F0" BorderThickness="1" FontSize="12">
+                    <DataGrid.Columns>
+                        <DataGridTemplateColumn Header="ส่ง" Width="44">
+                            <DataGridTemplateColumn.CellTemplate>
+                                <DataTemplate>
+                                    <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" VerticalAlignment="Center" Cursor="Hand"/>
+                                </DataTemplate>
+                            </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTextColumn Header="ชื่อไฟล์ (.exe)" Binding="{Binding FileName}" Width="145" IsReadOnly="True">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="FontFamily" Value="Consolas"/>
+                                    <Setter Property="FontWeight" Value="Bold"/>
+                                    <Setter Property="Foreground" Value="#0F172A"/>
+                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                    <Setter Property="Padding" Value="6,0"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="File Version ใหม่" Binding="{Binding FileVersion}" Width="130" IsReadOnly="True">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="FontFamily" Value="Consolas"/>
+                                    <Setter Property="FontWeight" Value="Bold"/>
+                                    <Setter Property="Foreground" Value="#059669"/>
+                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                    <Setter Property="HorizontalAlignment" Value="Center"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="ขนาด" Binding="{Binding FileSizeMB}" Width="80" IsReadOnly="True">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                    <Setter Property="HorizontalAlignment" Value="Center"/>
+                                    <Setter Property="Foreground" Value="#475569"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="วันที่แก้ไข" Binding="{Binding ModifiedDate}" Width="125" IsReadOnly="True">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                    <Setter Property="HorizontalAlignment" Value="Center"/>
+                                    <Setter Property="Foreground" Value="#475569"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="พาธต้นทาง" Binding="{Binding FullPath}" Width="*" IsReadOnly="True">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                    <Setter Property="Padding" Value="6,0"/>
+                                    <Setter Property="Foreground" Value="#64748B"/>
+                                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                    </DataGrid.Columns>
+                </DataGrid>
+            </Grid>
+        </Border>
+
+        <!-- Safety Options -->
+        <Border Grid.Row="2" Background="White" Margin="14,10,14,0" Padding="12" CornerRadius="10" BorderBrush="#E2E8F0" BorderThickness="1">
+            <StackPanel>
+                <TextBlock Text="2. ตัวเลือกความปลอดภัยก่อนอัปเดต:" FontWeight="Bold" Foreground="#1E293B" FontSize="13" Margin="0,0,0,8"/>
+                <CheckBox x:Name="ChkDeployBackup" Content="💾 สำรองไฟล์เดิมอัตโนมัติก่อนทับ (เก็บไว้ใน Backup_YYYYMMDD_HHmm บนเครื่องปลายทาง)" IsChecked="True" Margin="0,0,0,6" FontSize="12" Foreground="#0F172A" Cursor="Hand"/>
+                <CheckBox x:Name="ChkDeploySkipSame" Content="⏭ ข้ามไฟล์ที่เวอร์ชันตรงกับไฟล์ใหม่อยู่แล้ว (ไม่ต้องก๊อปปี้ทับซ้ำ)" IsChecked="True" Margin="0,0,0,6" FontSize="12" Foreground="#0F172A" Cursor="Hand"/>
+                <CheckBox x:Name="ChkDeployOnlyExisting" Content="🎯 อัปเดตเฉพาะไฟล์ที่มีอยู่เดิมบนเครื่องปลายทาง (ไม่สร้างไฟล์ใหม่เพิ่มในเครื่องที่ไม่ได้ใช้โปรแกรมนั้น)" IsChecked="True" Margin="0,0,0,6" FontSize="12" Foreground="#0F172A" Cursor="Hand"/>
+                <CheckBox x:Name="ChkDeployForceKill" Content="⚠️ บังคับปิดโปรแกรมปลายทางก่อนอัปเดต (taskkill — ใช้เฉพาะหลังปิดร้าน! หากไม่ติ๊ก เครื่องที่เปิดอยู่จะแจ้งว่า 'ติดใช้งาน')" IsChecked="False" FontSize="12" Foreground="#B91C1C" FontWeight="SemiBold" Cursor="Hand"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Footer Buttons -->
+        <Grid Grid.Row="3" Margin="14,12,14,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="LblDeploySummary" Grid.Column="0" Text="กรุณาเลือกไฟล์ .exe ที่ต้องการส่งอัปเดต" VerticalAlignment="Center" Foreground="#475569" FontWeight="SemiBold" FontSize="12"/>
+            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="BtnDeployCancel" Content="ยกเลิก" Width="90" Height="34" Margin="0,0,8,0" Background="White" Foreground="#334155" BorderBrush="#CBD5E1" BorderThickness="1" Cursor="Hand"/>
+                <Button x:Name="BtnDeployConfirm" Content="🚀 เริ่มอัปเดตทันที" Padding="18,0" Height="34" Background="#4F46E5" Foreground="White" FontWeight="Bold" BorderThickness="0" Cursor="Hand"/>
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>
+'@
+
+    $dlg = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $deployXaml))
+    $dlg.Owner = $window
+
+    $lblDeployTitle    = $dlg.FindName("LblDeployTitle")
+    $lblDeploySub      = $dlg.FindName("LblDeploySub")
+    $btnPickFolder     = $dlg.FindName("BtnPickFolder")
+    $btnPickFiles      = $dlg.FindName("BtnPickFiles")
+    $btnClearFiles     = $dlg.FindName("BtnClearFiles")
+    $gridSourceFiles   = $dlg.FindName("GridSourceFiles")
+    $chkDeployBackup   = $dlg.FindName("ChkDeployBackup")
+    $chkDeploySkipSame = $dlg.FindName("ChkDeploySkipSame")
+    $chkDeployOnlyEx   = $dlg.FindName("ChkDeployOnlyExisting")
+    $chkDeployKill     = $dlg.FindName("ChkDeployForceKill")
+    $lblDeploySummary  = $dlg.FindName("LblDeploySummary")
+    $btnDeployCancel   = $dlg.FindName("BtnDeployCancel")
+    $btnDeployConfirm  = $dlg.FindName("BtnDeployConfirm")
+
+    $relFolder = $txtFolderPath.Text.Trim()
+    $lblDeployTitle.Text = "🚀 ส่งไฟล์อัปเดต (.exe) ไปยัง $($Targets.Count) เครื่องที่เลือก"
+    $lblDeploySub.Text   = "โฟลเดอร์ปลายทาง: \\<ชื่อเครื่อง>\$relFolder  •  ระบบจะเช็กเวอร์ชันยืนยันหลังอัปเดตให้อัตโนมัติ"
+
+    $sourceList = New-Object 'System.Collections.ObjectModel.ObservableCollection[DeploySourceFile]'
+    $gridSourceFiles.ItemsSource = $sourceList
+
+    $updateDeploySum = {
+        $selCnt = @($sourceList | Where-Object { $_.IsSelected }).Count
+        if ($selCnt -gt 0) {
+            $lblDeploySummary.Text = "พร้อมส่ง $selCnt ไฟล์ (.exe) ไปยัง $($Targets.Count) เครื่อง"
+        } else {
+            $lblDeploySummary.Text = "กรุณาเลือกไฟล์ .exe ที่ต้องการส่งอัปเดต"
+        }
+    }
+
+    $addExeFile = {
+        param([string]$FilePath)
+        if (-not (Test-Path -LiteralPath $FilePath)) { return }
+        $fi = Get-Item -LiteralPath $FilePath
+        if ($fi.Extension.ToLower() -ne ".exe") { return }
+
+        # ถ้าชื่อไฟล์ซ้ำ ให้แทนที่ด้วยอันใหม่
+        $dup = $sourceList | Where-Object { $_.FileName.ToLower() -eq $fi.Name.ToLower() } | Select-Object -First 1
+        if ($dup) { [void]$sourceList.Remove($dup) }
+
+        $v = $fi.VersionInfo
+        $ver4 = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart).$($v.FilePrivatePart)"
+        if ($ver4 -eq "0.0.0.0" -and -not [string]::IsNullOrWhiteSpace($v.FileVersion)) {
+            $ver4 = $v.FileVersion.Trim()
+        }
+
+        $sf = New-Object DeploySourceFile
+        $sf.IsSelected   = $true
+        $sf.FileName     = $fi.Name
+        $sf.FileVersion  = $ver4
+        $sf.FileSizeMB   = "$([math]::Round($fi.Length / 1MB, 2)) MB"
+        $sf.ModifiedDate = $fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm")
+        $sf.FullPath     = $fi.FullName
+        $sf.add_PropertyChanged({ & $updateDeploySum })
+        $sourceList.Add($sf)
+    }
+
+    $btnPickFolder.Add_Click({
+        $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
+        $fbd.Description = "เลือกโฟลเดอร์ที่เก็บไฟล์ .exe เวอร์ชันใหม่ของ CENTAMAN"
+        if ($script:LastDeploySourceDir -and (Test-Path $script:LastDeploySourceDir)) {
+            $fbd.SelectedPath = $script:LastDeploySourceDir
+        }
+        if ($fbd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $script:LastDeploySourceDir = $fbd.SelectedPath
+            $knownFound = @()
+            foreach ($kExe in $script:TargetFiles) {
+                $p = Join-Path $fbd.SelectedPath $kExe
+                if (Test-Path -LiteralPath $p) { $knownFound += $p }
+            }
+            if ($knownFound.Count -gt 0) {
+                foreach ($p in $knownFound) { & $addExeFile $p }
+            } else {
+                $allExes = Get-ChildItem -LiteralPath $fbd.SelectedPath -Filter "*.exe" -File -ErrorAction SilentlyContinue
+                if ($allExes.Count -eq 0) {
+                    [System.Windows.MessageBox]::Show("ไม่พบไฟล์ .exe ในโฟลเดอร์นี้ครับ", "ไม่พบไฟล์", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Information) | Out-Null
+                } else {
+                    foreach ($f in $allExes) { & $addExeFile $f.FullName }
+                }
+            }
+            & $updateDeploySum
+        }
+    })
+
+    $btnPickFiles.Add_Click({
+        $ofd = New-Object System.Windows.Forms.OpenFileDialog
+        $ofd.Title = "เลือกไฟล์ .exe เวอร์ชันใหม่ (เลือกได้หลายไฟล์พร้อมกัน)"
+        $ofd.Filter = "Executable Files (*.exe)|*.exe"
+        $ofd.Multiselect = $true
+        if ($script:LastDeploySourceDir -and (Test-Path $script:LastDeploySourceDir)) {
+            $ofd.InitialDirectory = $script:LastDeploySourceDir
+        }
+        if ($ofd.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            if ($ofd.FileNames.Count -gt 0) {
+                $script:LastDeploySourceDir = Split-Path $ofd.FileNames[0] -Parent
+            }
+            foreach ($fn in $ofd.FileNames) { & $addExeFile $fn }
+            & $updateDeploySum
+        }
+    })
+
+    $btnClearFiles.Add_Click({
+        $sourceList.Clear()
+        & $updateDeploySum
+    })
+
+    $btnDeployCancel.Add_Click({ $dlg.DialogResult = $false; $dlg.Close() })
+
+    $btnDeployConfirm.Add_Click({
+        $chosenFiles = @($sourceList | Where-Object { $_.IsSelected })
+        if ($chosenFiles.Count -eq 0) {
+            [System.Windows.MessageBox]::Show("กรุณาเลือกอย่างน้อย 1 ไฟล์ .exe ก่อนเริ่มอัปเดตครับ", "ยังไม่ได้เลือกไฟล์", [System.Windows.MessageBoxButton]::OK, [System.Windows.MessageBoxImage]::Warning) | Out-Null
+            return
+        }
+
+        $fileLines = ($chosenFiles | ForEach-Object { "  • $($_.FileName)  (v$($_.FileVersion))" }) -join "`n"
+        $killWarn = if ($chkDeployKill.IsChecked) { "`n⚠️ เปิดโหมดบังคับปิดโปรแกรม (taskkill) ก่อนอัปเดต!" } else { "`n• โหมดปลอดภัย: ไม่ปิดโปรแกรมที่เปิดค้างอยู่" }
+        $bakNote  = if ($chkDeployBackup.IsChecked) { "`n• สำรองไฟล์เดิมอัตโนมัติก่อนทับ" } else { "`n• ไม่สำรองไฟล์เดิม" }
+
+        $confirm = [System.Windows.MessageBox]::Show(
+            "ยืนยันการส่งไฟล์อัปเดตไปยัง $($Targets.Count) เครื่องปลายทาง?`n`nไฟล์ที่จะส่ง:`n$fileLines$bakNote$killWarn",
+            "ยืนยันการอัปเดต (.exe)",
+            [System.Windows.MessageBoxButton]::YesNo,
+            [System.Windows.MessageBoxImage]::Question
+        )
+        if ($confirm -eq [System.Windows.MessageBoxResult]::Yes) {
+            $dlg.DialogResult = $true
+            $dlg.Close()
+        }
+    })
+
+    if ($dlg.ShowDialog() -eq $true) {
+        $chosenFiles = @($sourceList | Where-Object { $_.IsSelected })
+        Start-DeployTargets -Targets $Targets `
+                            -SourceFiles $chosenFiles `
+                            -DoBackup ([bool]$chkDeployBackup.IsChecked) `
+                            -SkipSameVersion ([bool]$chkDeploySkipSame.IsChecked) `
+                            -OnlyExisting ([bool]$chkDeployOnlyEx.IsChecked) `
+                            -ForceKill ([bool]$chkDeployKill.IsChecked)
+    }
 }
 
 # =====================================================================
@@ -1664,6 +2360,11 @@ $btnStartScan.Add_Click({
     Start-ScanTargets -Targets $targets
 })
 
+$btnDeployUpdate.Add_Click({
+    $targets = @($script:CollectionView | Where-Object { $_.IsSelected })
+    Show-DeployUpdateDialog -Targets $targets
+})
+
 $btnStopScan.Add_Click({ Stop-Scan -Completed $false })
 
 $btnExportXlsx.Add_Click({
@@ -1722,6 +2423,11 @@ $btnExportCsv.Add_Click({
 $ctxScanSelectedRow.Add_Click({
     $sel = @($gridDevices.SelectedItems | ForEach-Object { [DeviceCheckItemV2]$_ })
     if ($sel.Count -gt 0) { Start-ScanTargets -Targets $sel }
+})
+
+$ctxDeploySelectedRow.Add_Click({
+    $sel = @($gridDevices.SelectedItems | ForEach-Object { [DeviceCheckItemV2]$_ })
+    if ($sel.Count -gt 0) { Show-DeployUpdateDialog -Targets $sel }
 })
 
 $ctxOpenFolder.Add_Click({
